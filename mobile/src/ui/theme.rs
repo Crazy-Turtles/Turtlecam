@@ -1,0 +1,20 @@
+pub const ACCENT: u32 = 0xffce58;
+pub const TEXT: u32 = 0xf9fafc;
+pub const DIM: u32 = 0x9ca5ae;
+pub const RED: u32 = 0xff433d;
+pub const GLASS: u32 = 0x090d14b0;
+pub const PANEL: u32 = 0x10141ce8;
+pub const SELECT: u32 = 0xffce5826;
+pub const CLEAR: u32 = 0;
+pub const TOUCH: f32 = 48.;
+pub const GAP: f32 = 6.;
+pub const BODY: f32 = 13.;
+pub const SMALL: f32 = 11.;
+pub const PAD: f32 = 10.;
+pub const PANEL_W: f32 = 344.;
+pub const REC: f32 = 74.;
+pub const ROUND: f32 = 14.;
+pub const ICON: f32 = 18.;
+
+pub const TRACK: f32 = 4.;
+pub const KNOB: f32 = 20.;

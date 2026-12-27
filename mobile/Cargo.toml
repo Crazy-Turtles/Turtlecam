@@ -1,0 +1,14 @@
+[package]
+name="turtlecam"
+version="0.1.0"
+edition="2021"
+[lib]
+crate-type=["cdylib"]
+[dependencies]
+turtle-core={path="../core"}
+[target.'cfg(target_os="android")'.dependencies]
+gpui-mobile={path="../.deps/gpui-mobile",default-features=false}
+gpui={version="=0.3.0",default-features=false}
+android-activity={version="0.6.1",features=["native-activity"]}
+jni="0.22"
+jni_legacy={package="jni",version="0.21"}

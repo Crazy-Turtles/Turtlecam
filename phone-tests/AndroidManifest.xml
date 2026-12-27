@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.turtle.cam.check">
+ <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="35"/>
+ <instrumentation android:name=".Buttons" android:targetPackage="dev.turtle.cam"/>
+ <application android:hasCode="true"/>
+</manifest>

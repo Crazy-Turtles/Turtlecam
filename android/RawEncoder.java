@@ -1,0 +1,657 @@
+package dev.turtle.cam;
+
+import android.hardware.camera2.*;
+import android.hardware.camera2.params.*;
+import android.media.*;
+import android.opengl.*;
+
+import android.util.Log;
+import java.io.*;
+import static android.opengl.EGL14.*;
+import static android.opengl.GLES31.*;
+
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
+
+// Setup on Capture, then exclusive EGL ownership on RawGPU and mux ownership on RawMux.
+final class RawEncoder implements AutoCloseable {
+    private MediaCodec codec;
+    private MediaMuxer mux;
+    private volatile SyncAudio audio;
+    private volatile boolean audioFailed;
+    boolean audioFailed(){return audioFailed;}
+    private void pumpAudio(long end,boolean finish){
+        if(audio==null || track<0)return;
+        try{audio.pump(first,end,finish);}
+        catch(Exception e){
+            Log.e("TurtleCam","Audio interrupted, retaining video",e);
+            audioFailed=true;audio.close();audio=null;
+        }
+    }
+    private volatile long last;
+    private int rate,audioKbps;
+    int peak(){SyncAudio a=audio;return a==null?0:a.peak();}
+    void microphone(int kbps,int gainDb)throws Exception{
+        audio=new SyncAudio();
+        audioKbps=kbps;audio.start(kbps,null,gainDb);
+    }
+
+    private EGLDisplay display;
+    private EGLContext context;
+    private EGLSurface window;
+    private int program,texture,track=-1,bytes,width,height,stride,rows;
+    private volatile int frames;
+    int muxedFrames(){return frames;}
+    private volatile long first=-1,encodedBytes;
+    interface Segment { FileDescriptor next(int number)throws Exception; }
+    Segment segments;
+    private MediaFormat streamFormat;
+    private int angle,part=1;
+    private long partStart,partBytes;
+    private void rollover(long timestamp)throws Exception{
+        mux.stop();
+        mux.release();
+        mux=null;
+        track=-1;
+        mux=new MediaMuxer(segments.next(++part),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        mux.setOrientationHint(angle);
+        track=mux.addTrack(streamFormat);
+        if(audio!=null)audio.reattach(mux,audioKbps,timestamp);
+        mux.start();
+        partBytes=0;
+        partStart=timestamp;
+    }
+    int measuredMbps(){return first>=0 && last>first?(int)Math.round(encodedBytes*8000.0/(last-first)):0;}
+    static int[] qualityModes(int w,int h,int fps){
+        String name=supported(w,h,fps);
+        if(name==null)return new int[]{1};
+        for(MediaCodecInfo c:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos())if(c.getName().equals(name)){
+            MediaCodecInfo.EncoderCapabilities caps=c.getCapabilitiesForType("video/hevc").getEncoderCapabilities();
+            return java.util.stream.IntStream.of(1,2,0).filter(caps::isBitrateModeSupported).toArray();
+        }
+        return new int[]{1};
+    }
+    private final MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+    private final float[] matrix=new float[9];
+    private final int[] black=new int[4];
+    private int white,cfa;
+    private GpuPreview monitor;
+    private int monitorBuffer,outputBuffer;
+    // Keep readback one dispatch behind the sensor. Never map a buffer still bound
+    // for the next dispatch, including the small preview buffer.
+    private int spareOutput,spareMonitor;
+    private long queuedTimestamp,monitorFence;
+    private int allocateOutput(int size){
+        int[] id=new int[1];
+        glGenBuffers(1,id,0);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER,id[0]);
+        glBufferData(GL_SHADER_STORAGE_BUFFER,size,null,GL_STREAM_READ);
+        return id[0];
+    }
+    void monitor(GpuPreview view){monitor=view;view.fromRaw=true;}
+    private void updateMonitor(){
+        if(monitor==null || !monitor.frameFree.compareAndSet(true,false))return;
+        int n=(width/4)*(height/4)*4;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER,monitorBuffer);
+        java.nio.ByteBuffer pixels=(java.nio.ByteBuffer)glMapBufferRange(GL_SHADER_STORAGE_BUFFER,0,n,GL_MAP_READ_BIT);
+        try{
+            if(pixels!=null)monitor.acceptRgb(pixels,width/4,height/4);
+            else monitor.frameFree.set(true);
+        }finally{
+            if(pixels!=null)glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER,outputBuffer);
+        }
+    }
+    private int transfer;
+    private int bakedSpace=-1;
+    private float greenScale;
+    static String supported(int w,int h,int fps){return supported(w,h,fps,0);}
+    static String supported(int w,int h,int fps,int mbps){
+        return outputCodec(w/2,h/2,fps,mbps);
+    }
+    static String outputCodec(int w,int h,int fps,int mbps){
+        for(MediaCodecInfo c:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
+            if(!c.isEncoder() || !c.isHardwareAccelerated() || !java.util.Arrays.asList(c.getSupportedTypes()).contains("video/hevc"))continue;
+            MediaCodecInfo.CodecCapabilities caps=c.getCapabilitiesForType("video/hevc");
+            // Some Qualcomm codecs omit P010 from colorFormats but accept it
+            // in byte-buffer mode. Validate the negotiated format in start().
+            if(caps.getVideoCapabilities().areSizeAndRateSupported(w,h,fps)
+                && (mbps==0 || caps.getVideoCapabilities().getBitrateRange().contains(mbps*1000000))
+                && java.util.Arrays.stream(caps.profileLevels).anyMatch(p->p.profile==MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10))return c.getName();
+        }
+        return null;
+    }
+    private static void require(boolean ok,String message){
+        if(!ok)throw new IllegalStateException(message);
+    }
+    private static final String FRAG="#version 310 es\n"+
+        "layout(local_size_x=8,local_size_y=8) in;layout(std430,binding=0) writeonly buffer Output{uint dst[];};layout(std430,binding=1) writeonly buffer Monitor{uint monitorPixels[];};"+
+        "precision highp float;precision highp int;uniform highp usampler2D mosaic;uniform highp sampler3D bakedLut;uniform int bake;uniform float lutAmount,lutSize;uniform vec3 lutMin,lutMax;"+
+        "uniform highp sampler2D shading;uniform int hasMap,recover;uniform float sharpen;uniform mat3 destination;uniform float exposureScale;uniform vec4 pedestal,gain;uniform float white;uniform mat3 ccm;uniform int nativeCrop,cfa,hdr,rec709,out709,outCurve,height,width,stride,rows;"+
+        "float log3(float x){return (x<.01125?95.+x*(171.21029469-95.)/.01125:420.+261.5*log((x+.01)/.19)/log(10.))/1023.;}"+
+        "float hlg(float x){return x<=1./12.?sqrt(3.*x):.17883277*log(12.*x-.28466892)+.55991073;}"+
+        "float pq(float x){float y=pow(clamp(x*.1,0.,1.),2610./16384.);return pow((3424./4096.+2413./128.*y)/(1.+2392./128.*y),2523./32.);}"+
+        "float rec(float x){return x<.018?4.5*x:1.099*pow(x,.45)-.099;}"+
+        "float curve(float x){if(hdr==1)return hlg(x);if(hdr==2)return pq(x);if(hdr==3)return rec(x);if(hdr==4)return x;"+
+        // EI800 https://www.arri.com/resource/blob/31918/66f56e6abb6e5b6553929edf9aa7483e/2017-03-alexa-logc-curve-in-vfx-data.pdf
+        "if(hdr==5)return x>.010591?.247190*log(5.555556*x+.052272)/log(10.)+.385537:5.367655*x+.092809;"+
+        // Apple Log Profile https://developer.apple.com/download/all/?q=Apple%20Log%20Profile
+        "if(hdr==6)return x>=.01?.08550479*log2(x+.00964052)+.69336945:47.28711236*(x+.05641088)*(x+.05641088);"+
+        // https://docs.acescentral.com/encodings/acescct/
+        "if(hdr==7)return x<=.0078125?10.5402377416545*x+.0729055341958355:(log2(x)+9.72)/17.52;"+
+        // https://documents.blackmagicdesign.com/InformationNotes/DaVinci_Resolve_17_Wide_Gamut_Intermediate.pdf
+        "if(hdr==8)return x<=.00262409?10.44426855*x:(log2(x+.0075)+7.)*.07329248;return log3(x);}"+
+        // Interpolate the four Bayer planes separately, preserving black levels and CFA phase.
+        "float rawAt(ivec2 p){ivec2 hi=textureSize(mosaic,0)-1;return float(texelFetch(mosaic,clamp(p,p&ivec2(1),hi-((hi-p)&ivec2(1))),0).r);}"+
+        // A 2x2 output group shares one 4x4 CFA footprint. Gather each site only once.
+        "vec4 lineAt(ivec2 p){return vec4(rawAt(p-ivec2(1,0)),rawAt(p),rawAt(p+ivec2(1,0)),rawAt(p+ivec2(2,0)));}"+
+        "vec4 leftPair(vec4 x,vec4 y){return vec4(x.y,(x.x+x.z)*.5,y.y,(y.x+y.z)*.5);}"+
+        "vec4 rightPair(vec4 x,vec4 y){return vec4((x.y+x.w)*.5,x.z,(y.y+y.w)*.5,y.z);}"+
+        "float sensorFlag;vec3 develop(ivec2 p,vec4 t){"+
+        "t=max(t-pedestal,vec4(0.))/(white-pedestal);"+
+        "sensorFlag=max(sensorFlag,step(.98,max(max(t.x,t.y),max(t.z,t.w))));vec4 b=vec4(t[cfa],t[cfa^1],t[cfa^2],t[cfa^3])*gain;"+
+        "if(hasMap==1){vec2 size=vec2(textureSize(shading,0));vec4 m=texture(shading,(vec2(p)/vec2(textureSize(mosaic,0))*(size-1.)+.5)/size);b*=cfa<2?m:m.xzyw;}"+
+        "if(recover==1){float peak=max(max(b.x,b.w),max(b.y,b.z));b=mix(b,vec4(peak),smoothstep(.85,1.,max(max(t.x,t.y),max(t.z,t.w))));}else b=min(b,vec4(min(min(gain.x,gain.y),min(gain.z,gain.w))));"+
+        "vec3 rgb=ccm*vec3(b.x,.5*(b.y+b.z),b.w);"+
+        "vec3 v=max(destination*rgb*exposureScale,vec3(0.));" +
+        "vec3 result=clamp(vec3(curve(v.r),curve(v.g),curve(v.b)),0.,1.);if(bake==1){vec3 coord=(clamp((result-lutMin)/(lutMax-lutMin),0.,1.)*(lutSize-1.)+.5)/lutSize;result=mix(result,texture(bakedLut,coord).rgb,lutAmount);}return result;}"+
+        "vec3 sampleRgb(ivec2 xy){ivec2 p=xy*2;"+
+        "vec4 t=vec4(0.);if(nativeCrop==2){ivec2 cells=textureSize(mosaic,0)/2;ivec2 dest=ivec2(width,height);float scale=min(float(cells.x)/float(width),float(cells.y)/float(height));p=2*ivec2(floor((vec2(cells)-vec2(dest)*scale)*.5+(vec2(xy)+.5)*scale));}"+
+        "t=vec4(texelFetch(mosaic,p,0).r,texelFetch(mosaic,p+ivec2(1,0),0).r,texelFetch(mosaic,p+ivec2(0,1),0).r,texelFetch(mosaic,p+ivec2(1,1),0).r);"+
+        "return develop(p,t);}"+
+        "uint pack10(vec2 x){uvec2 u=uvec2(clamp(round(x),0.,1023.));return (u.x<<6)|(u.y<<22);}"+
+        "float lum(vec3 c){return dot(c,out709==1?vec3(.2126,.7152,.0722):vec3(.2627,.678,.0593));}"+
+        "void main(){ivec2 q=ivec2(gl_GlobalInvocationID.xy)*2;if(q.x>=width||q.y>=height)return;"+
+        "sensorFlag=0.;vec3 a,b,c,d;if(nativeCrop==1){ivec2 p=q+(textureSize(mosaic,0)-ivec2(width,height))/2;"+
+        "vec4 r0=lineAt(p-ivec2(0,1)),r1=lineAt(p),r2=lineAt(p+ivec2(0,1)),r3=lineAt(p+ivec2(0,2));"+
+        "vec4 odd=(r0+r2)*.5,even=(r1+r3)*.5;"+
+        "a=develop(p,leftPair(r1,odd));b=develop(p+ivec2(1,0),rightPair(r1,odd));"+
+        "c=develop(p+ivec2(0,1),leftPair(even,r2));d=develop(p+ivec2(1,1),rightPair(even,r2));}"+
+        "else{a=sampleRgb(q);b=sampleRgb(q+ivec2(1,0));c=sampleRgb(q+ivec2(0,1));d=sampleRgb(q+ivec2(1,1));}"+
+        "if(sharpen>0.){vec3 avg=(a+b+c+d)*.25;vec3 k=vec3(.2126,.7152,.0722)*sharpen;a+=dot(a-avg,k);b+=dot(b-avg,k);c+=dot(c-avg,k);d+=dot(d-avg,k);}"+
+        "if((q.x%4)==0 && (q.y%4)==0 && q.x/4<width/4 && q.y/4<height/4)monitorPixels[(q.y/4)*(width/4)+q.x/4]=packUnorm4x8(vec4(a,sensorFlag));"+
+        "vec3 m=.25*(a+b+c+d);vec2 uv=(m.br-lum(m))/(out709==1?vec2(1.8556,1.5748):vec2(1.8814,1.4746));"+
+        "int offset=q.y*(stride/2)+q.x/2;float scale=(outCurve>0&&outCurve<4)?876.:1023.;float low=(outCurve>0&&outCurve<4)?64.:0.;"+
+        "dst[offset]=pack10(low+scale*vec2(lum(a),lum(b)));dst[offset+stride/2]=pack10(low+scale*vec2(lum(c),lum(d)));"+
+        "dst[rows*stride/2+(q.y/2)*(stride/2)+q.x/2]=pack10(512.+uv*((outCurve>0&&outCurve<4)?896.:1023.));}";
+    boolean allowShared;
+    private static final java.util.Map<String,Boolean> verified=new java.util.concurrent.ConcurrentHashMap<>();
+    private void verifyInput()throws Exception{
+        // Validate the actual gralloc format before opening the camera session.
+        // Consume a synthetic frame and EOS on a disposable codec, never the take.
+        shared.probe(display);
+        // The surface consumer acquires asynchronously. Give it a chance to acquire
+        // the first frame before EOS, even if the encoder buffers its first IDR.
+        long start=android.os.SystemClock.elapsedRealtime(),deadline=start+1800;
+        boolean sentEnd=false;
+        boolean main10=false;
+        MediaFormat format=null;
+        byte[] accessUnit=null;
+        MediaCodec.BufferInfo sample=new MediaCodec.BufferInfo();
+        while(android.os.SystemClock.elapsedRealtime()<deadline){
+            if(!sentEnd && (accessUnit!=null || android.os.SystemClock.elapsedRealtime()-start>=120)){
+                codec.signalEndOfInputStream();
+                sentEnd=true;
+            }
+            int index=codec.dequeueOutputBuffer(sample,10000);
+            if(index==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
+                format=codec.getOutputFormat();
+                int profile=format.getInteger(MediaFormat.KEY_PROFILE,-1);
+                main10=profile==2 || profile==4096 || profile==8192;
+                if(transfer==1 || transfer==2)require(format.getInteger(MediaFormat.KEY_COLOR_TRANSFER,0)==
+                    (transfer==1?MediaFormat.COLOR_TRANSFER_HLG:MediaFormat.COLOR_TRANSFER_ST2084),"Probe HDR transfer rejected");
+            }else if(index>=0){
+                if(sample.size>0 && (sample.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
+                    accessUnit=new byte[sample.size];
+                    codec.getOutputBuffer(index).get(accessUnit);
+                }
+                codec.releaseOutputBuffer(index,false);
+                if((sample.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0)break;
+            }
+        }
+        require(main10 && accessUnit!=null,"Hardware buffer probe Main10="+main10+" encoded="+(accessUnit!=null));
+        SharedInput.validate(format,accessUnit,width,height);
+    }
+    private SharedInput shared;
+    private int shader(int kind,String source){
+        int id=glCreateShader(kind);
+        glShaderSource(id,source);glCompileShader(id);
+        int[] ok=new int[1];glGetShaderiv(id,GL_COMPILE_STATUS,ok,0);
+        require(ok[0]!=0,glGetShaderInfoLog(id));return id;
+    }
+    private int loc(String name){return glGetUniformLocation(program,name);}
+    static int outputWidth(int height,int sensorWidth){
+        return height==720?1280:height==1080?1920:height>0?3840:sensorWidth/2;
+    }
+    int directHeight,keyFrames,gamut,stops,sharpness,shadingTexture;
+    boolean recover;
+    private float[] shadingData;
+    private java.nio.FloatBuffer shadingBuffer;
+    private int mapCols,mapRows;
+    private void updateShading(TotalCaptureResult result){
+        android.hardware.camera2.params.LensShadingMap map=result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP);
+        glUniform1i(loc("hasMap"),map==null?0:1);
+        if(map==null)return;
+        boolean resize=mapCols!=map.getColumnCount() || mapRows!=map.getRowCount();
+        if(resize){
+            mapCols=map.getColumnCount();mapRows=map.getRowCount();
+            shadingData=new float[map.getGainFactorCount()];
+            shadingBuffer=java.nio.ByteBuffer.allocateDirect(shadingData.length*4)
+                .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+        map.copyGainFactors(shadingData,0);
+        if(shadingTexture==0){
+            int[] ids=new int[1];
+            glGenTextures(1,ids,0);
+            shadingTexture=ids[0];
+        }
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D,shadingTexture);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        shadingBuffer.clear();shadingBuffer.put(shadingData).flip();
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
+        if(resize)glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F,mapCols,mapRows,0,GL_RGBA,GL_FLOAT,shadingBuffer);
+        else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,mapCols,mapRows,GL_RGBA,GL_FLOAT,shadingBuffer);
+        glActiveTexture(GL_TEXTURE0);
+    }
+    // Column-major linear 709 transforms from the primaries. AP1 uses D60 adaptation.
+    // https://pro.sony/ue_US/technology/s-log https://docs.acescentral.com/encodings/acescg/
+    // AWG3 and DWG use the ARRI and Blackmagic references above.
+    static final float[][] GAMUTS={
+        {.627404f,.069097f,.016391f,.329283f,.919540f,.088013f,.043313f,.011362f,.895595f},
+        {1,0,0,0,1,0,0,0,1},
+        {.64568f,.08753f,.03696f,.25911f,.75970f,.12928f,.09521f,.15277f,.83376f},
+        {.631321f,.036820f,.017370f,.270801f,.793037f,.148789f,.097878f,.170143f,.833841f},
+        {.613097f,.070194f,.020616f,.339523f,.916354f,.109570f,.04738f,.013452f,.869814f},
+        {.56277f,.07775f,.06467f,.32352f,.74958f,.19199f,.11371f,.17267f,.74334f}
+    };
+    void start(FileDescriptor fd,CameraCharacteristics c,int w,int h,int fps,int mbps,int curve,int rotation,boolean rec709,int tint,int bitrateMode,int quality,int baked)throws Exception{
+        bakedSpace=baked;
+        int tag=bakedSpace<0?curve:bakedSpace;
+        transfer=tag;rate=fps;greenScale=1-tint*.01f;
+        cfa=c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT);
+        require(cfa>=0 && cfa<=3 && w%4==0 && h%4==0,"Unsupported Bayer layout");
+        white=c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+        c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN).copyTo(black,0);
+        MediaFormat f=MediaFormat.createVideoFormat("video/hevc",outputWidth(directHeight,w),directHeight>0?directHeight:h/2);
+        f.setInteger(MediaFormat.KEY_PROFILE,MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+        f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010);
+        f.setInteger(MediaFormat.KEY_COLOR_STANDARD,(bakedSpace<0?rec709:bakedSpace==3)?MediaFormat.COLOR_STANDARD_BT709:MediaFormat.COLOR_STANDARD_BT2020);
+        f.setInteger(MediaFormat.KEY_COLOR_RANGE,tag>0 && tag<4?MediaFormat.COLOR_RANGE_LIMITED:MediaFormat.COLOR_RANGE_FULL);
+        f.setInteger(MediaFormat.KEY_COLOR_TRANSFER,tag==1?MediaFormat.COLOR_TRANSFER_HLG:tag==2?MediaFormat.COLOR_TRANSFER_ST2084:tag==4?MediaFormat.COLOR_TRANSFER_LINEAR:MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+        f.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
+        if(bitrateMode!=0)f.setInteger(MediaFormat.KEY_BIT_RATE,mbps*1000000);
+        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,keyFrames==0?1f:keyFrames/(float)fps);
+        String name=outputCodec(outputWidth(directHeight,w),directHeight>0?directHeight:h/2,fps,bitrateMode==0?0:mbps);
+        require(name!=null,"No Main10 P010 encoder");
+        codec=MediaCodec.createByCodecName(name);
+        MediaCodecInfo.EncoderCapabilities rateControl=codec.getCodecInfo().getCapabilitiesForType("video/hevc").getEncoderCapabilities();
+        require(rateControl.isBitrateModeSupported(bitrateMode),"Requested bitrate mode unavailable");
+        f.setInteger(MediaFormat.KEY_BITRATE_MODE,bitrateMode);
+        if(bitrateMode==MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ){
+            android.util.Range<Integer> range=rateControl.getQualityRange();
+            f.setInteger(MediaFormat.KEY_QUALITY,range.getLower()+(range.getUpper()-range.getLower())*quality/2);
+        }
+
+        mux=new MediaMuxer(fd,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        angle=rotation;
+        mux.setOrientationHint(rotation);
+        display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
+        int[] tmp=new int[2];
+        require(eglInitialize(display,tmp,0,tmp,1),"EGL init");
+        EGLConfig[] config=new EGLConfig[1];
+        int[] attrs={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,64,EGL_NONE};
+        require(eglChooseConfig(display,attrs,0,config,0,1,tmp,0)&&tmp[0]>0,"No compute context");
+        context=eglCreateContext(display,config[0],EGL_NO_CONTEXT,new int[]{EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE},0);
+        window=eglCreatePbufferSurface(display,config[0],new int[]{EGL_WIDTH,1,EGL_HEIGHT,1,EGL_NONE},0);
+        require(eglMakeCurrent(display,window,window,context),"Compute EGL unavailable");
+        width=outputWidth(directHeight,w);height=directHeight>0?directHeight:h/2;
+        String pathKey=name+"."+width+"."+height+"."+tag+"."+rec709+"."+fps;
+        if(allowShared && !Boolean.FALSE.equals(verified.get(pathKey))){
+            try{
+                for(;;){
+                    codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    shared=new SharedInput(codec.createInputSurface(),width,height);
+                    codec.start();
+                    shared.prepare(tag,bakedSpace<0?rec709:bakedSpace==3,name.startsWith("c2.qti."));
+                    if(Boolean.TRUE.equals(verified.get(pathKey)))break;
+                    verifyInput();
+                    shared.close();shared=null;
+                    codec.release();
+                    codec=MediaCodec.createByCodecName(name);
+                    verified.put(pathKey,true);
+                }
+            }catch(Exception | LinkageError unavailable){
+                Log.w("TurtleCam","Shared input unavailable, using P010",unavailable);
+                verified.put(pathKey,false);
+                if(shared!=null)shared.close();
+                shared=null;
+                codec.release();
+                codec=MediaCodec.createByCodecName(name);
+                glBindFramebuffer(GL_FRAMEBUFFER,0);glActiveTexture(GL_TEXTURE0);
+                while(glGetError()!=GL_NO_ERROR){}
+            }
+        }
+        if(shared==null){
+            f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010);
+            codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
+            codec.start();
+        }
+        program=glCreateProgram();
+        glAttachShader(program,shader(GL_COMPUTE_SHADER,FRAG));
+        glLinkProgram(program);glGetProgramiv(program,GL_LINK_STATUS,tmp,0);
+        require(tmp[0]!=0,glGetProgramInfoLog(program));
+        glUseProgram(program);
+        glUniform1i(loc("mosaic"),0);glUniform1i(loc("bakedLut"),1);glUniform1i(loc("bake"),0);
+        require(directHeight==0 || (w>=width && h>=height && (w-width)%4==0 && (h-height)%4==0),"Unsupported sensor crop");
+        MediaFormat format=codec.getInputFormat();
+        Log.i("TurtleCam","Input "+format);
+        if(shared==null){
+        require(format.getInteger(MediaFormat.KEY_COLOR_FORMAT)==MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010,"P010 unsupported");
+        stride=Math.max(width,format.getInteger(MediaFormat.KEY_STRIDE,width*2)/2);
+        rows=Math.max(height,format.getInteger(MediaFormat.KEY_SLICE_HEIGHT,height));
+        bytes=stride*rows*3;
+        }else {stride=width;rows=height;bytes=width*height*3;}
+        glUniform1i(loc("width"),width);glUniform1i(loc("stride"),stride);glUniform1i(loc("rows"),rows);
+        glGenBuffers(1,tmp,0);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER,tmp[0]);
+        glBufferData(GL_SHADER_STORAGE_BUFFER,bytes,null,GL_STREAM_READ);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,tmp[0]);outputBuffer=tmp[0];
+        glGenBuffers(1,tmp,0);monitorBuffer=tmp[0];
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER,monitorBuffer);
+        glBufferData(GL_SHADER_STORAGE_BUFFER,(width/4)*(height/4)*4,null,GL_STREAM_READ);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,monitorBuffer);
+        spareOutput=shared==null?allocateOutput(bytes):outputBuffer;
+        spareMonitor=allocateOutput(width/4*(height/4)*4);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER,outputBuffer);
+        glUniform1i(loc("nativeCrop"),directHeight==720 || directHeight==1080?2:directHeight>0?1:0);glUniform1i(loc("height"),height);glUniform1i(loc("cfa"),cfa);
+        glUniform1i(loc("hdr"),curve);
+        glUniformMatrix3fv(loc("destination"),1,false,GAMUTS[rec709?1:gamut],0);
+        glUniform1i(loc("shading"),2);
+        glUniform1i(loc("recover"),recover?1:0);
+        glUniform1f(loc("sharpen"),sharpness*.12f);
+        glUniform1f(loc("exposureScale"),1<<stops);
+        glUniform1i(loc("out709"),(bakedSpace<0?rec709:bakedSpace==3)?1:0);glUniform1i(loc("outCurve"),tag);
+        glUniform1f(loc("white"),white);
+        glUniform4f(loc("pedestal"),black[0],black[1],black[2],black[3]);
+        glGenTextures(1,tmp,0);texture=tmp[0];
+        glBindTexture(GL_TEXTURE_2D,texture);
+        glTexStorage2D(GL_TEXTURE_2D,1,GL_R16UI,w,h);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glPixelStorei(GL_UNPACK_ALIGNMENT,2);
+        Log.i("TurtleCam","RAW encoder "+codec.getName()+" transfer="+curve+" white="+white+" CFA="+cfa);
+    }
+    void bake(Lut lut,float amount){
+        int[] id=new int[1];glGenTextures(1,id,0);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_3D,id[0]);
+        glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_3D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        for(int p:new int[]{GL_TEXTURE_WRAP_S,GL_TEXTURE_WRAP_T,GL_TEXTURE_WRAP_R})glTexParameteri(GL_TEXTURE_3D,p,GL_CLAMP_TO_EDGE);
+        java.nio.ByteBuffer pixels=lut.pixels.asReadOnlyBuffer();pixels.rewind();glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
+        glTexImage3D(GL_TEXTURE_3D,0,GL_RGBA16F,lut.size,lut.size,lut.size,0,GL_RGBA,GL_HALF_FLOAT,pixels);
+        glPixelStorei(GL_UNPACK_ALIGNMENT,2);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);
+        require(glGetError()==GL_NO_ERROR,"Recording LUT upload failed");
+        glUniform3fv(loc("lutMin"),1,lut.minimum,0);glUniform3fv(loc("lutMax"),1,lut.maximum,0);
+        glUniform1f(loc("lutSize"),lut.size);glUniform1f(loc("lutAmount"),amount);glUniform1i(loc("bake"),1);
+    }
+    // Exercise the same Bayer shader and P010 packing as the live recording.
+    void checkNeutralRamp(){
+        java.nio.ByteBuffer chart=java.nio.ByteBuffer.allocateDirect(width*height*8).order(java.nio.ByteOrder.nativeOrder());
+        for(int y=0;y<height*2;y++)for(int x=0;x<width*2;x++)chart.putShort((short)(64+(x<8?0:x<16?180:1000)));
+        chart.flip();
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,width*2,height*2,GL_RED_INTEGER,GL_UNSIGNED_SHORT,chart);
+        glUniform4f(loc("pedestal"),64,64,64,64);
+        glUniform1f(loc("white"),1064);
+        glUniform4f(loc("gain"),1,1,1,1);
+        glUniformMatrix3fv(loc("ccm"),1,false,new float[]{1,0,0,0,1,0,0,0,1},0);
+        for(int curve=0;curve<9;curve++){
+            glUniform1i(loc("hdr"),curve);glUniform1i(loc("outCurve"),curve);
+            glDispatchCompute((width+15)/16,(height+15)/16,1);
+            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+            java.nio.ByteBuffer data=(java.nio.ByteBuffer)glMapBufferRange(GL_SHADER_STORAGE_BUFFER,0,bytes,GL_MAP_READ_BIT);
+            require(data!=null,"Test readback");
+            try{
+                data.order(java.nio.ByteOrder.nativeOrder());
+                int[][] vectors={{95,420,610},{64,653,940},{64,562,723},{64,422,940},{0,184,1023},{95,400,584},{154,500,711},{75,423,568},{0,344,526}};
+                int[] expected=vectors[curve];
+                int[] code=new int[3];
+                for(int i=0;i<3;i++){
+                    code[i]=(data.getShort(8*i)&65535)>>6;
+                    require(Math.abs(code[i]-expected[i])<=1,"Transfer check "+code[i]);
+                }
+                int strideBytes=stride*2;
+                for(int y=0;y<height;y++)for(int x=0;x<width;x++){
+                    int actual=(data.getShort(y*strideBytes+x*2)&65535)>>6;
+                    if(Math.abs(actual-expected[x<4?0:x<8?1:2])>1)throw new IllegalStateException("Luma row "+y+" col "+x);
+                }
+                for(int y=0;y<height/2;y++)for(int x=0;x<width;x++){
+                    int actual=(data.getShort(rows*strideBytes+y*strideBytes+x*2)&65535)>>6;
+                    if(Math.abs(actual-512)>1)throw new IllegalStateException("Chroma row "+y+" col "+x);
+                }
+                Log.i("TurtleCam","Full P010 neutral chart passed curve "+curve+" "+java.util.Arrays.toString(code));
+            }finally{glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);}
+        }
+        glUniform1i(loc("hdr"),transfer);glUniform1i(loc("outCurve"),transfer);
+        glUniform1f(loc("white"),white);
+        glUniform4f(loc("pedestal"),black[0],black[1],black[2],black[3]);
+    }
+    private static final class Job {
+        final Image image;
+        final TotalCaptureResult meta;
+        final long time;
+        Job(Image i,TotalCaptureResult m,long t){image=i;meta=m;time=t;}
+    }
+    private final ArrayBlockingQueue<Job> jobs=new ArrayBlockingQueue<>(2);
+    private final AtomicReference<Throwable> error=new AtomicReference<>();
+    private volatile boolean ending,gpuFinished,abort;
+    private Thread gpu,muxWorker;
+    private int peakQueue;
+    private void checkWorkers()throws IOException{
+        Throwable t=error.get();
+        if(t!=null)throw new IOException("HEVC pipeline: "+t.getMessage(),t);
+    }
+    void launch(){
+        require(eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT),"Release setup context");
+        gpu=new Thread(()->{
+            try{
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+                require(eglMakeCurrent(display,window,window,context),"GPU context handoff failed");
+                while(!abort && (!ending || !jobs.isEmpty())){
+                    Job job=jobs.poll(15,TimeUnit.MILLISECONDS);
+                    if(job==null)continue;
+                    try{process(job.image,job.meta,job.time);}
+                    finally{job.image.close();}
+                }
+                if(!abort && queuedTimestamp>0)sendPending();
+            }catch(Throwable failure){error.compareAndSet(null,failure);}
+            finally{
+                Job job;
+                while((job=jobs.poll())!=null)job.image.close();
+                eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+                gpuFinished=true;
+            }
+        },"RawGPU");
+        muxWorker=new Thread(()->{
+            try{
+                while(!gpuFinished && !abort)drain(false);
+                if(abort)return;
+                if(shared!=null){
+                    // Drain any last in-flight surface input before EOS.
+                    drain(false);
+                    codec.signalEndOfInputStream();
+                }
+                else{
+                    drain(false);
+                    int slot=codec.dequeueInputBuffer(500000);
+                    require(slot>=0,"No EOS input");
+                    codec.queueInputBuffer(slot,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                }
+                drain(true);
+                if(frames>0)pumpAudio(last+1000000000L/rate,true);
+            }catch(Throwable failure){error.compareAndSet(null,failure);abort=true;}
+        },"RawMux");
+        Log.i("TurtleCam","Workers RawGPU + RawMux input="+(shared==null?"P010 copy":"AHardwareBuffer P010")+" size="+width+"x"+height);
+        muxWorker.start();gpu.start();
+    }
+    boolean submit(Image image,TotalCaptureResult meta,long sensorNs)throws Exception{
+        checkWorkers();
+        if(!jobs.offer(new Job(image,meta,sensorNs),8,TimeUnit.MILLISECONDS))return false;
+        peakQueue=Math.max(peakQueue,jobs.size());
+        return true;
+    }
+    private void process(Image image,TotalCaptureResult meta,long sensorNs)throws Exception{
+        updateShading(meta);
+        float[] levels=meta.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
+        Integer maximum=meta.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL);
+        if(levels!=null && levels.length==4)glUniform4fv(loc("pedestal"),1,levels,0);
+        else glUniform4f(loc("pedestal"),black[0],black[1],black[2],black[3]);
+        glUniform1f(loc("white"),maximum==null?white:maximum);
+        RggbChannelVector gains=meta.get(CaptureResult.COLOR_CORRECTION_GAINS);
+        ColorSpaceTransform transform=meta.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
+        require(gains!=null && transform!=null,"Missing sensor colour coefficients");
+        for(int i=0;i<9;i++)matrix[i]=transform.getElement(i/3,i%3).floatValue();
+        glUniformMatrix3fv(loc("ccm"),1,false,matrix,0);
+        float a=gains.getGreenEven()*greenScale,b=gains.getGreenOdd()*greenScale;
+        glUniform4f(loc("gain"),gains.getRed(),cfa<2?a:b,cfa<2?b:a,gains.getBlue());
+        Image.Plane plane=image.getPlanes()[0];
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,plane.getRowStride()/2);
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,image.getWidth(),image.getHeight(),GL_RED_INTEGER,GL_UNSIGNED_SHORT,plane.getBuffer());
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
+
+        image.close();
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,spareOutput);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,spareMonitor);
+        glDispatchCompute((width+15)/16,(height+15)/16,1);
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT|GL_SHADER_STORAGE_BARRIER_BIT);
+        if(shared!=null){
+            if(first<0)first=sensorNs;
+            last=sensorNs;
+            shared.present(display,sensorNs-first);
+            glUseProgram(program);
+            if(monitorFence!=0){
+                int state=glClientWaitSync(monitorFence,0,0);
+                if(state==GL_ALREADY_SIGNALED || state==GL_CONDITION_SATISFIED)updateMonitor();
+                glDeleteSync(monitorFence);
+            }
+            monitorFence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+            int next=monitorBuffer;monitorBuffer=spareMonitor;spareMonitor=next;
+            return;
+        }
+        glFlush();
+        require(glGetError()==GL_NO_ERROR,"RAW compute failed");
+        if(queuedTimestamp>0)sendPending();
+        int swap=outputBuffer;
+        outputBuffer=spareOutput;spareOutput=swap;
+        swap=monitorBuffer;
+        monitorBuffer=spareMonitor;spareMonitor=swap;
+        queuedTimestamp=sensorNs;
+    }
+    private void sendPending()throws Exception{
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER,outputBuffer);
+        int slot=codec.dequeueInputBuffer(200000);
+        require(slot>=0,"Encoder input stalled");
+        Image layout=codec.getInputImage(slot);
+        if(layout!=null){
+            Image.Plane[] planes=layout.getPlanes();
+            require(planes.length>=2 && planes[0].getRowStride()==stride*2 && planes[0].getPixelStride()==2,
+                "Unexpected P010 luma layout");
+            require(planes[1].getRowStride()==stride*2 && planes[1].getPixelStride()==4,
+                "Unexpected P010 chroma layout");
+        }
+        java.nio.ByteBuffer dest=codec.getInputBuffer(slot);
+        require(dest.capacity()>=bytes,"P010 input too small "+dest.capacity()+" vs "+bytes);
+        java.nio.ByteBuffer mapped=(java.nio.ByteBuffer)glMapBufferRange(GL_SHADER_STORAGE_BUFFER,0,bytes,GL_MAP_READ_BIT);
+        require(mapped!=null,"P010 readback failed");
+        try{dest.clear();dest.put(mapped);}finally{glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);}
+        updateMonitor();
+        last=queuedTimestamp;
+        if(first<0)first=last;
+        // Feed audio up to emitted video PTS so packets cannot race past rollover.
+        codec.queueInputBuffer(slot,0,bytes,(last-first)/1000,0);
+        queuedTimestamp=0;
+    }
+    private void drain(boolean eos)throws Exception{
+        long deadline=android.os.SystemClock.elapsedRealtime()+5000;
+        while(true){
+            if(!eos && abort)return;
+            int index=codec.dequeueOutputBuffer(info,eos?10000:4000);
+            if(index==MediaCodec.INFO_TRY_AGAIN_LATER){
+                if(!eos)return;
+                require(android.os.SystemClock.elapsedRealtime()<deadline,"Encoder drain timeout");
+            }else if(index==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
+                MediaFormat out=codec.getOutputFormat();
+                Log.i("TurtleCam","HEVC "+out);
+                int profile=out.getInteger(MediaFormat.KEY_PROFILE,-1);
+                require(profile==2 || profile==4096 || profile==8192,"Main10 rejected");
+                if(transfer==1 || transfer==2)require(out.getInteger(MediaFormat.KEY_COLOR_TRANSFER,0)==(transfer==1?MediaFormat.COLOR_TRANSFER_HLG:MediaFormat.COLOR_TRANSFER_ST2084),"HDR transfer rejected");
+                streamFormat=out;
+                track=mux.addTrack(out);
+                if(audio!=null)audio.attach(mux,audioKbps);
+                mux.start();
+            }else if(index>=0){
+                try{
+                    if(info.size>0 && (info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
+                        long timestamp=info.presentationTimeUs;
+                        if(segments!=null && partBytes>=1800L*1024*1024 && (info.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0){
+                            pumpAudio(first+timestamp*1000,false);
+                            rollover(timestamp);
+                        }
+                        info.presentationTimeUs=timestamp-partStart;
+                        mux.writeSampleData(track,codec.getOutputBuffer(index),info);
+                        frames++;
+                        encodedBytes+=info.size;
+                        partBytes+=info.size;
+                        pumpAudio(first+timestamp*1000,false);
+                    }
+                }finally{codec.releaseOutputBuffer(index,false);}
+                if((info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0)return;
+            }
+        }
+    }
+    private void joinWorkers()throws InterruptedException{
+        if(gpu==null)return;
+        ending=true;
+        gpu.join(5000);
+        muxWorker.join(6000);
+        if(gpu.isAlive() || muxWorker.isAlive()){
+            abort=true;
+            error.compareAndSet(null,new IOException("HEVC worker timeout"));
+            codec.stop();
+            gpu.join();muxWorker.join();
+        }
+        gpu=null;
+        Job job;
+        while((job=jobs.poll())!=null)job.image.close();
+    }
+    boolean finish(int expected)throws Exception{
+        joinWorkers();
+        checkWorkers();
+        require(frames>0,"No HEVC frames");
+        mux.stop();mux.release();mux=null;
+        Log.i("TurtleCam","HEVC finalized frames="+frames+" expected="+expected+" queuePeak="+peakQueue);
+        return frames==expected;
+    }
+    public void close(){
+        try{joinWorkers();}catch(InterruptedException e){Thread.currentThread().interrupt();}
+        if(shared!=null){shared.close();shared=null;}
+        if(monitor!=null){monitor.resetMonitor(false);monitor=null;}
+        if(audio!=null)audio.close();
+        if(display!=null && display!=EGL_NO_DISPLAY){
+            eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+            if(window!=null)eglDestroySurface(display,window);
+            if(context!=null)eglDestroyContext(display,context);
+            eglTerminate(display);
+        }
+
+        if(codec!=null)codec.release();
+        if(mux!=null){
+            if(track>=0 && frames>0)try{mux.stop();}catch(Exception e){Log.w("TurtleCam","Unable to finalize interrupted MP4",e);}
+            try{mux.release();}catch(Exception e){Log.w("TurtleCam","Incomplete MP4",e);}
+            mux=null;
+        }
+    }
+}

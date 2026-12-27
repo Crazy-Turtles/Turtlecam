@@ -1,0 +1,97 @@
+# TurtleCam development build
+
+See the [current controls](UI_GUIDE.md) and [UI qualification](UI_RESULTS.md). Earlier measurements describe the builds tested at the time.
+
+Start with the sensor output at 1×. Log monitoring switches to a downsampled compute output while recording with the display active. Keep display LUTs separate from baked output. Review CHANGES.md before relying on experimental modes.
+
+Read [PLAN.md](PLAN.md) for milestones and [STATUS.md](STATUS.md) for evidence. This workspace is for testing with disposable footage.
+
+## Direct Log release path
+
+Camera2 matches the Bayer image to its capture result. A bounded two-job queue hands image ownership to RawGPU. RawMux drains HEVC, pumps timestamped audio and writes segments independently. The GPU packs P010, then draws into an ImageWriter hardware buffer imported through an EGL image. A native fence signals completion. The encoder receives this allocation without a full-frame CPU readback or copy. RAW sensor uploads, downscaled preview transfers and the fallback byte-buffer path still use CPU-accessible memory.
+
+The first use of a new output configuration in a process runs a disposable Main10 encode and decode check. The app checks four YUV patches and the requested HDR transfer. It uses the original P010 byte-buffer input if sharing fails this check. Active takes never change their encoder path. Debug chart tests use byte-buffer input. See [release measurements](UI_RESULTS.md#release-hardware-buffer-tests).
+
+The native bridge in android/shared_buffer.c is built by build.ps1 and packaged as libturtlebuffer.so. See [Android hardware buffer ownership](https://developer.android.com/ndk/reference/group/a-hardware-buffer) and [Qualcomm gralloc pixel formats](https://android.googlesource.com/platform/hardware/qcom/sdm845/display/+/android-10.0.0_r40/gralloc/gralloc_priv.h) for the allocation interfaces and VENUS P010 identifier.
+
+## Windows build
+
+Requires PowerShell 7, Git, stable Rust, a JDK (tested with 23), ANDROID_HOME with Android platform 35, build-tools 35.0.0, NDK 28.0.12674087 and platform-tools. Run from the project root.
+
+```powershell
+rustup target add --toolchain stable aarch64-linux-android x86_64-linux-android
+./build.ps1
+./build.ps1 -Abi x86_64
+cargo +stable test --locked -p turtle-core
+```
+
+The first build fetches [GPUI Mobile](https://github.com/itsbalamurali/gpui-mobile) at the pinned revision into .deps. Subsequent builds reuse this checkout. The script runs host tests, builds the native library, compiles Java, assembles the APK with Android SDK tools and verifies the debug signature. Keep build/debug.p12 private and out of version control. Debug builds use a public development password and must never be published.
+
+## Test a take
+
+Select a dedicated test device in ADB. Use x86_64 for an Intel emulator. Replace SERIAL with the device identifier.
+
+```powershell
+$adb="$env:ANDROID_HOME/platform-tools/adb.exe"
+& $adb devices
+& $adb -s SERIAL install -r build/arm64-v8a/TurtleCam-debug.apk
+& $adb -s SERIAL shell am start -n dev.turtle.cam/.Capture
+& $adb -s SERIAL shell run-as dev.turtle.cam cat files/probe.json
+& $adb -s SERIAL logcat -d -s TurtleCam
+```
+
+Allow camera access. Microphone access is optional. Record for at least 10 seconds, stop, wait for Saved and inspect Movies/TurtleCam in the device gallery. Repeat after rotating and backgrounding. Confirm the preview and clip have matching orientation and framing. Inspect streams with ffprobe and decode with ffmpeg. Never infer real device throughput from the emulator.
+
+The report lists Android numeric capability IDs and format IDs. RAW_SENSOR is 32, RAW10 is 37, RAW12 is 38 and PRIVATE is 34. A zero minimum duration means unknown. The report stays in app-private storage and contains the OS build fingerprint. Review before sharing.
+
+## Boundaries
+
+Tap **Settings** to browse the available options. Tap a value on the left rail to open its picker directly. Use **All** to return to the list or **Done** to close it. During video, **Lock** disables the shutter until you tap **Unlock**. Time-lapse uses silent recording and persists across launches. Turn it off under Video to restore regular video. Check microphone status before each take.
+
+Monitor controls use processed SDR luma, not sensor clipping. False color uses violet under 3%, blue under 10%, green around 45%, yellow over 85% and red over 95%. Scopes sample 128 × 72 locations with a saturating density display. They are visual aids, not calibrated instruments. Magnification, desqueeze, grid, guides and scopes are preview only. Rotation changes the preview and MP4/DNG orientation metadata. Manual exposure holds the paired setting at the last reading. Choose Auto exposure in either picker to restore automatic operation.
+
+Camera2 feeds a SurfaceTexture sampled by an external OES shader in an OpenGL ES context separate from GPUI. The renderer coalesces pending frames and applies the producer transform. The ordinary AVC and HEVC path uses a MediaCodec input surface and MediaMuxer. No preview pixels cross JNI. Idle monitoring uses processed SDR. RAW burst still suspends the live feed.
+
+## Continuous RAW and HEVC Main 10
+
+Read [field notes](FIELD_TEST.md) for operation, colour management, storage estimates and desktop export. The physically tested settings are rear camera, 24 fps, packed RAW10 or 80 Mb/s processed HEVC. The monitor remains SDR. When Microphone is enabled, continuous RAW uses a separate mono WAV file and RAW-derived video modes use AAC at 48 kHz. A common timebase is required. The RAW resolution choice changes the stored Bayer dimensions. Half combines like-coloured samples, reducing the pixel count to a quarter. The default HEVC output is half the sensor width and height. The Direct Log resolution menu also offers supported 3840-wide center crops. Select Video, RAW, Direct Log or Sony S-Log3 before pressing the red record button. See [tutorial workflow](TUTORIAL.md) and [qualification](PART_C.md).
+
+## RAW diagnostics
+
+RAW burst pauses preview, captures up to 90 RAW_SENSOR images with a 256 MiB data cap, then restores preview. The app writes to Download/TurtleCam and attempts a single DNG in Pictures/TurtleCam when matching metadata exists. A timeout or interruption may leave a partial take. Verify the file before relying on it.
+
+```powershell
+cargo +stable run --locked --bin traw -- build/sample.traw
+cargo +stable run --locked --bin traw -- build/sample.traw build/recovered.traw
+```
+
+The optional output must be new. Recovery stops at the first corrupt or incomplete frame with a nonzero exit status. Complete frames before the error are preserved. Re-run verification on the recovered file.
+
+TR01 is a diagnostic format, with no compression, calibration, audio, exposure or orientation metadata. Each frame has four ASCII bytes TR01, width and height as u32, sensor timestamp in ns as u64, tightly packed 16-bit RAW_SENSOR samples in row order, then CRC32 of the entire preceding frame including header as u32. All numbers are little endian. There is no final index or end marker, so a clean frame boundary alone cannot prove the intended duration.
+
+GPUI owns controls. TurtleCore handles action gating and elapsed time. The Camera2 adapter currently owns session sequencing and MediaCodec. The independent stream qualification module is tested on synthetic inputs and not yet connected to a device benchmark. No cloud services or analytics are configured.
+## Paired laptop recording
+
+Start the laptop receiver from the workspace with the connected phone awake and unlocked.
+
+```powershell
+python remote_capture.py serve --serial 17e43158 --output build/remote-captures
+```
+
+Open the dashboard URL printed by the receiver. Select RAW video capture, Packed RAW10, RAW compression, Paired laptop and the desired RAW resolution. The dashboard can trigger focus at a preview point, lock focus, set camera settings, import a monitor LUT and start or stop recording. Its preview is a read-only display screenshot and tap sends the dedicated focus command. All capture data is written to the laptop directory. Use Laptop sampling rate for deliberate low-rate full-sensor recordings. On a paired wireless-debugging link use its ADB serial rather than the USB serial. The receiver uses ADB forward/reverse connections bound to loopback and an unpredictable session token. For a non-debuggable package, start the receiver with --manual-pair and import its generated pairing document in Recording destination → Pair laptop. Delete the pairing document after use.
+
+See [FIELD_TEST.md](FIELD_TEST.md) for verified configurations and [STATUS.md](STATUS.md) for exact evidence.
+
+The PowerShell launcher can select the only attached phone automatically. For a wireless debugging connection, specify the phone's connection port and, when pairing for the first time, its separate pairing port.
+
+```powershell
+.\remote_capture.ps1
+.\remote_capture.ps1 -Phone 192.168.1.20 -Port 37001 -PairPort 37002
+```
+
+Convert a RAW take and its matching CSV into a calibrated DNG sequence on the laptop. The exporter checks the sensor timestamp for every frame. Keep the matching WAV for audio.
+
+```powershell
+python traw_to_dng.py build/remote-captures/TAKE.traw build/dng-export
+```
+

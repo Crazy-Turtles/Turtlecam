@@ -1,0 +1,151 @@
+package dev.turtle.cam;
+
+import android.content.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.MediaStore;
+import java.io.*;
+import java.nio.*;
+import java.nio.channels.FileChannel;
+import java.util.*;
+import java.util.regex.*;
+
+final class ClipDng {
+    private static native long nextFrame(int fd,ByteBuffer pixels);
+    private static final Pattern NUMBER=Pattern.compile("-?\\d+(?:\\.\\d+)?(?:/\\d+)?");
+    private static double[] numbers(String field,int count)throws IOException{
+        double[] values=new double[count];
+        Matcher match=NUMBER.matcher(field);
+        for(int i=0;i<count;i++){
+            if(!match.find())throw new IOException("Incomplete calibration");
+            String[] parts=match.group().split("/");
+            values[i]=Double.parseDouble(parts[0])/(parts.length==2?Double.parseDouble(parts[1]):1);
+            if(!Double.isFinite(values[i]))throw new IOException("Invalid matrix");
+        }
+        return values;
+    }
+    private static List<String> columns(String line)throws IOException{
+        if(line==null)throw new IOException("Missing shot metadata");
+        List<String> fields=new ArrayList<>();
+        StringBuilder field=new StringBuilder();
+        boolean quoted=false;
+        for(int i=0;i<line.length();i++){
+            char ch=line.charAt(i);
+            if(ch=='"')quoted=!quoted;
+            else if(ch==',' && !quoted){fields.add(field.toString());field.setLength(0);}
+            else field.append(ch);
+        }
+        fields.add(field.toString());
+        if(quoted || fields.size()<18)throw new IOException("Malformed report");
+        return fields;
+    }
+    private final ByteBuffer header=ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN);
+    private int count,external,strip;
+    private void tag(int id,int kind,int... values){
+        int size=kind<=2?1:kind==3?2:4;
+        header.position(10+count++*12);
+        header.putShort((short)id).putShort((short)kind).putInt(kind>=5?values.length/2:values.length);
+        if(id==273)strip=header.position();
+        boolean extra=size*values.length>4;
+        if(extra){header.putInt(external);header.position(external);}
+        for(int v:values){
+            if(size==1)header.put((byte)v);
+            else if(size==2)header.putShort((short)v);
+            else header.putInt(v);
+        }
+        if(extra)external=(header.position()+3)&~3;
+    }
+    private void ratios(int id,int kind,double... values){
+        int[] parts=new int[values.length*2];
+        for(int i=0;i<values.length;i++){
+            if(!Double.isFinite(values[i]) || Math.abs(values[i])>200000 || (kind==5 && values[i]<0))
+                throw new IllegalArgumentException("Invalid colour metadata");
+            parts[i*2]=(int)Math.round(values[i]*10000);
+            parts[i*2+1]=10000;
+        }
+        tag(id,kind,parts);
+    }
+    private ByteBuffer directory(int w,int h,List<String> meta,long delta)throws IOException{
+        count=0;external=512;
+        Arrays.fill(header.array(),(byte)0);
+        header.clear();
+        header.putShort((short)0x4949).putShort((short)42).putInt(8);
+        int phase=Integer.parseInt(meta.get(10));
+        int[] bayer={0,1,1,2};
+        int angle=Integer.parseInt(meta.get(15));
+        double green=(Double.parseDouble(meta.get(7))+Double.parseDouble(meta.get(8)))*.5;
+        int illuminant=Integer.parseInt(meta.get(16));
+        int white=Integer.parseInt(meta.get(12));
+        if(phase<0 || phase>3 || white<=0 || green<=0)throw new IOException("Unsupported calibration");
+        tag(254,4,0);
+        tag(256,4,w);tag(257,4,h);tag(258,3,16);
+        tag(259,3,1);tag(262,3,32803);
+        tag(271,2,84,117,114,116,108,101,0);
+        tag(272,2,84,117,114,116,108,101,67,97,109,0);
+        tag(273,4,0);
+        tag(274,3,new int[]{1,6,3,8}[angle/90]);
+        tag(277,3,1);tag(278,4,h);tag(279,4,w*h*2);tag(284,3,1);
+        tag(33421,3,2,2);
+        tag(33422,1,bayer[phase],bayer[phase^1],bayer[phase^2],bayer[phase^3]);
+        tag(50706,1,1,4,0,0);tag(50707,1,1,1,0,0);
+        tag(50708,2,84,117,114,116,108,101,67,97,109,0);
+        tag(50713,3,2,2);
+        ratios(50714,5,numbers(meta.get(11),4));
+        tag(50717,4,white);
+        tag(50719,4,0,0);tag(50720,4,w,h);
+        ratios(50721,10,numbers(meta.get(13),9));
+        ratios(50728,5,green/Double.parseDouble(meta.get(6)),1,green/Double.parseDouble(meta.get(9)));
+        tag(50778,3,illuminant);
+        if(delta>0)ratios(51044,10,1e9/delta);
+        header.putShort(8,(short)count);
+        header.putInt(strip,external);
+        header.position(0).limit(external);
+        return header;
+    }
+    static int export(ContentResolver resolver,Uri clip,Uri report,long reserve)throws Exception{
+        try(ParcelFileDescriptor file=resolver.openFileDescriptor(clip,"r");
+            BufferedReader rows=new BufferedReader(new InputStreamReader(resolver.openInputStream(report),"UTF-8"))){
+            FileDescriptor fd=file.getFileDescriptor();
+            byte[] prefix=new byte[12];
+            if(android.system.Os.pread(fd,prefix,0,12,0)!=12)throw new IOException("Missing RAW header");
+            ByteBuffer info=ByteBuffer.wrap(prefix).order(ByteOrder.LITTLE_ENDIAN);
+            int w=info.getInt(4),h=info.getInt(8);
+            if(w<=0 || h<=0 || (w|h)%2!=0 || (long)w*h>33554432)throw new IOException("Unsupported mosaic size");
+            ByteBuffer pixels=ByteBuffer.allocateDirect(w*h*2);
+            ClipDng dng=new ClipDng();
+            String directory="Download/TurtleCam/DNG_"+System.currentTimeMillis()+"/";
+            rows.readLine();
+            int index=0;
+            long previous=0;
+            for(;;){
+                long ts=nextFrame(file.getFd(),pixels);
+                if(ts==0 && index>0)return index;
+                if(ts<=previous)throw new IOException("Invalid frame or CRC at "+index);
+                List<String> row=columns(rows.readLine());
+                if(Long.parseLong(row.get(1))!=ts)throw new IOException("Timestamp mismatch at "+index);
+                ByteBuffer tags=dng.directory(w,h,row,previous==0?0:ts-previous);
+                if(Environment.getExternalStorageDirectory().getUsableSpace()<reserve+pixels.capacity()+65536L)
+                    throw new IOException("Reserve reached at "+index);
+                ContentValues entry=new ContentValues();
+                entry.put(MediaStore.Downloads.DISPLAY_NAME,String.format(Locale.ROOT,"frame_%07d.dng",index));
+                entry.put(MediaStore.Downloads.RELATIVE_PATH,directory);
+                entry.put(MediaStore.Downloads.MIME_TYPE,"image/x-adobe-dng");
+                entry.put(MediaStore.Downloads.IS_PENDING,1);
+                Uri output=Objects.requireNonNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,entry));
+                try{
+                    try(ParcelFileDescriptor dest=resolver.openFileDescriptor(output,"w");
+                        FileChannel channel=new ParcelFileDescriptor.AutoCloseOutputStream(dest).getChannel()){
+                        pixels.clear();
+                        while(tags.hasRemaining())channel.write(tags);
+                        while(pixels.hasRemaining())channel.write(pixels);
+                    }
+                    entry.clear();
+                    entry.put(MediaStore.Downloads.IS_PENDING,0);
+                    if(resolver.update(output,entry,null,null)!=1)throw new IOException("Publication failed");
+                }catch(Exception error){resolver.delete(output,null,null);throw error;}
+                previous=ts;
+                index++;
+            }
+        }
+    }
+}
