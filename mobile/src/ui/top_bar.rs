@@ -1,8 +1,11 @@
 use super::*;
-pub fn bar(s: &Snapshot, cx: &mut Context<Deck>) -> Div {
+pub fn bar(s: &Snapshot, compact: bool, cx: &mut Context<Deck>) -> Div {
     let direct = s.v[72] == 5;
     let encoded = matches!(s.v[72], 0 | 3 | 5);
-    let mut bar = band().top_0();
+    let mut bar = band()
+        .top_0()
+        .pr(px(48.))
+        .when(compact, |d| d.pr_1().justify_around());
     for (i, p) in [
         Panel::Preview,
         Panel::Assist,
@@ -25,7 +28,21 @@ pub fn bar(s: &Snapshot, cx: &mut Context<Deck>) -> Div {
         }
         bar = bar.child(item);
     }
-    bar.child(div().flex_1())
+    let icons = bar;
+    let labels = band().top(px(TOUCH)).justify_around();
+    let mut both = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(TOUCH * 2.));
+    let bar = if compact {
+        both = both.child(icons);
+        labels
+    } else {
+        icons.child(div().flex_1())
+    };
+    let bar = bar
         .child(chip(
             20,
             Panel::Codec,
@@ -59,5 +76,10 @@ pub fn bar(s: &Snapshot, cx: &mut Context<Deck>) -> Div {
                 "LUT on".into()
             },
             cx,
-        ))
+        ));
+    if compact {
+        both.child(bar)
+    } else {
+        bar
+    }
 }

@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.turtle.cam" android:versionCode="1" android:versionName="0.1-dev">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.turtle.cam" android:versionCode="2" android:versionName="0.1.0-rc1">
  <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="35"/>
  <uses-permission android:name="android.permission.CAMERA"/>
  <uses-permission android:name="android.permission.INTERNET"/>
@@ -14,7 +14,7 @@
  <application android:icon="@mipmap/turtle" android:label="TurtleCam Dev" android:debuggable="true" android:allowBackup="false" android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
   <service android:name=".JoinService" android:exported="false" android:foregroundServiceType="dataSync"/>
   <service android:name=".CaptureService" android:exported="false" android:foregroundServiceType="camera|microphone"/>
-  <activity android:name=".Capture" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|keyboard|navigation|screenLayout|density|uiMode|fontScale|locale|layoutDirection|colorMode" android:screenOrientation="landscape" android:exported="true">
+  <activity android:name=".Capture" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|keyboard|navigation|screenLayout|density|uiMode|fontScale|locale|layoutDirection|colorMode" android:screenOrientation="fullUser" android:exported="true">
    <meta-data android:name="android.app.lib_name" android:value="turtlecam"/>
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
   </activity>

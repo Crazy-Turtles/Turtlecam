@@ -13,7 +13,7 @@ final class SurfaceVideo implements AutoCloseable {
     private MediaCodec codec;
     private MediaMuxer mux;
     private MediaFormat stream;
-    private SyncAudio audio;
+    private volatile SyncAudio audio;
     private Surface input;
     private final MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
     private int video=-1,fps,angle,kbps;
@@ -21,7 +21,8 @@ final class SurfaceVideo implements AutoCloseable {
     private boolean convert25,interval,requested,started;
     private Next next;
     Surface getSurface(){return input;}
-    int getMaxAmplitude(){return audio==null?0:audio.peak();}
+    int meter(){SyncAudio a=audio;return a==null?0:a.meter();}
+    int getMaxAmplitude(){SyncAudio a=audio;return a==null?0:a.peak();}
     long frames(){return frames;}
     void prepare(Controls controls,int width,int rotation,FileDescriptor fd,boolean mic,long max,Next rotate)throws Exception{
         fps=controls.get(11);convert25=fps==25 && controls.convert25;

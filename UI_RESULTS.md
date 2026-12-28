@@ -82,3 +82,29 @@ SM8475, Adreno 730, development-signed arm64 release. Android reported the packa
 | Stop indication | Camera2 pulse submitted after visible stops. Physical LED output unobserved. |
 
 No 30-minute joined take, ordinary video join, notification Stop, forced low-space failure, or Exynos/XRING hardware qualification in this run. Android Dozing does not prove that always-on display pixels were off.
+
+## 0.1.0-rc1 · ARM64 Android 15 · SM8475
+
+The installed optimized APK used the existing development certificate to preserve app data. The GitHub candidate uses a separate RSA signing key. Manifest, resources, DEX and both native libraries compared byte-for-byte equal across the two packages. Android apksigner verified v3, zipalign passed with -P 16 and both native libraries reported 0x4000 LOAD alignment.
+
+Rust core 15 passed, strict Clippy passed, standalone UI 2 passed, Python 5 passed and Java ProfileTest passed. Both Android builds compiled. Hardware runs used paired commands, lens 0, Direct Log S-Log3, LUT selection 6, microphone on, 3840 × 2160 at 30 fps, HEVC Main10 with P010 AHardwareBuffer input. The counts come from capture and mux telemetry, not independent file decoding. The 60 second command includes startup.
+
+| Run | Sensor / image / submitted / muxed | Max mux gap | Audio clock drift |
+| --- | --- | --- | --- |
+| Foreground, 59.19 s sensor span | 1777 / 1777 / 1777 / 1777 | 33.329 ms | −21 samples |
+| Home and return A | 344 / 344 / 344 / 344 | 33.329 ms | −38 samples |
+| Home and return B | 344 / 344 / 344 / 344 | 33.329 ms | −45 samples |
+| 18 returns in one take, before relay isolation | 2156 / 2156 / 2156 / 2156 | 66.658 ms | Three sensor timestamp gaps |
+
+These initial runs preceded the dedicated relay thread. The three gaps appeared first in Camera2 timestamps with continuous frame numbers, no missing metadata and no rejected offers. The muxer carried the same three gaps. Thermal status was 0 at the end of the run. This does not isolate a particular driver or hardware cause.
+
+### Final candidate with dedicated PreviewRelay
+
+| Run | Sensor / image / submitted / muxed | Max mux gap | Audio clock drift |
+| --- | --- | --- | --- |
+| 20 Home returns, 79.69 s | 2391 / 2392 / 2391 / 2391 | 66.657 ms | +7 samples |
+| Foreground, 61.36 s | 1842 / 1842 / 1842 / 1842 | 33.329 ms | −61 samples |
+
+The foreground run had zero detected gaps. The transition run failed the zero-gap gate with one long interval present at the sensor and one extra acquired image without a corresponding submitted frame. No duplicate PTS, rejected submissions or missing-metadata counter events. The extra image is unresolved. Thermal status was 0 after the foreground run. Audio drift measures clock behavior, not perceptual lip sync. The previous and final transition workloads differ and cannot establish a performance improvement.
+
+Not run on this candidate: independent decoding, clap sync, 100 cycles, three 30-minute trials per profile, other phones, Play Console, full interruption suite, phone DNG round-trip, join recovery fault injection and remote bandwidth measurements.

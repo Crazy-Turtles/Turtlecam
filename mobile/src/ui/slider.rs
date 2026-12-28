@@ -62,6 +62,7 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
     } else {
         (value - lo) as f32 / (hi - lo) as f32
     };
+    let wheel = steps.clone();
     let send = move |v: i32| {
         if key <= 2 {
             key as i32 * 100000 + v.clamp(lo, hi)
@@ -89,6 +90,8 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
         }
     };
     let start = change.clone();
+    let touch_change = change.clone();
+    let deck = cx.weak_entity();
     let mut head = div()
         .flex()
         .items_center()
@@ -132,7 +135,30 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
                     }
                     bounds.set((b.origin.x.into(), b.size.width.into()))
                 },
-                |_, _, _, _| {},
+                move |b, _, window, _| {
+                    let visible = b.intersect(&window.content_mask().bounds);
+                    window.on_mouse_event(move |e: &TouchDragEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble || !visible.contains(&e.start_position) {
+                            return;
+                        }
+                        if e.phase == TouchPhase::Started {
+                            window.prevent_default();
+                        }
+                        cx.stop_propagation();
+                        let _ = deck.update(cx, |d, cx| {
+                            if e.phase == TouchPhase::Started {
+                                d.drag = None;
+                            }
+                            if e.phase != TouchPhase::Cancelled {
+                                touch_change(d, e.position.x);
+                            }
+                            if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                                d.drag = None;
+                            }
+                            cx.notify();
+                        });
+                    });
+                },
             )
             .absolute()
             .size_full(),
@@ -160,6 +186,25 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
                 .rounded_full()
                 .bg(rgb(TEXT)),
         )
+        .on_scroll(cx.listener(move |d, e: &ScrollEvent, _, cx| {
+            let delta = e.delta.pixel_delta(px(TOUCH));
+            let dy = f32::from(delta.y);
+            let dx = f32::from(delta.x);
+            let amount = if dx.abs() > dy.abs() { dx } else { dy };
+            if amount == 0. {
+                return;
+            }
+            let step = if amount > 0. { 1 } else { -1 };
+            let cmd = if key <= 2 {
+                key as i32 * 100000 + (value + step).clamp(lo, hi)
+            } else {
+                let ix = wheel.iter().position(|x| x.1 == value).unwrap_or(0) as i32;
+                key as i32 * 100
+                    + wheel[(ix + step).clamp(0, wheel.len() as i32 - 1) as usize].0 as i32
+            };
+            d.send(cmd);
+            cx.stop_propagation();
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |d, e: &MouseDownEvent, _, cx| {

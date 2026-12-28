@@ -70,10 +70,19 @@ def gain_opcodes(row, width, height):
 def write_dng(path,width,height,pixels,row,model="TurtleCam Android",illuminant_override=None):
     if len(pixels)!=width*height*2:raise ValueError("Invalid Bayer data size")
     cfa=CFA[int(row["cfa"])]
-    white=int(row.get("dynamic_white") if row.get("dynamic_white") not in ("","null",None) else row["white_level"])
-    black=levels(row.get("dynamic_black"))
-    if len(black)!=4:black=levels(row["black_level"])
-    if len(black)!=4 or max(black)>=white:raise ValueError("Missing or invalid sensor black levels")
+    white=int(row["white_level"])
+    black=levels(row["black_level"])
+    try:
+        dynamic=int(row.get("dynamic_white") or 0)
+        levels4=levels(row.get("dynamic_black"))
+        if len(levels4)==4 and 0<=min(levels4)<=max(levels4)<dynamic<=65535:
+            white,black=dynamic,levels4
+    except ValueError:
+        pass
+    if len(black)!=4 or min(black)<0 or not max(black)<white<=65535:raise ValueError("Invalid sensor levels")
+    if row.get("stored_bits")=="10" and white>1023:
+        black=[value*Fraction(1023,white) for value in black]
+        white=1023
     cm=matrix(row["color_transform1"])
     if cm is None:raise ValueError("Missing camera color matrix")
     illuminant=row.get("illuminant1")
@@ -161,6 +170,7 @@ def main():
                     if row is None or int(row["frame"])!=count+1:raise ValueError("Missing or misordered shot report row")
                     if int(row["sensor_timestamp_ns"])!=timestamp:raise ValueError("Shot report timestamp does not match Bayer frame")
                     path=args.output/f"frame_{count+1:06}.dng"
+                    row["stored_bits"]="16" if magic==b"TR01" else "10"
                     write_dng(path,width,height,pixels,row,args.model,args.illuminant)
                     count+=1
                 if process.wait()!=0:raise RuntimeError("RAW reader failed")

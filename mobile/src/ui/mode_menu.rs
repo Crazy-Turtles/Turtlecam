@@ -1,5 +1,5 @@
 use super::*;
-pub fn menu(s: &Snapshot, cx: &mut Context<Deck>) -> impl IntoElement {
+pub fn menu(s: &Snapshot, height: f32, cx: &mut Context<Deck>) -> impl IntoElement {
     chip(50, Panel::Mode, s.value(72), cx)
         .child(
             div()
@@ -12,7 +12,7 @@ pub fn menu(s: &Snapshot, cx: &mut Context<Deck>) -> impl IntoElement {
                 .child(div().w(px(10.)).h(px(2.)).bg(rgb(TEXT))),
         )
         .absolute()
-        .bottom(px(TOUCH + PAD))
+        .bottom(px(height + PAD))
         .left(px(PAD))
         .bg(rgba(GLASS))
         .rounded_md()

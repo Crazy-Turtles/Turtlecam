@@ -3,3 +3,9 @@ target/
 build/
 *.log
 *.pdb
+
+*.p12
+*.keystore
+*.jks
+*.key
+*.pem

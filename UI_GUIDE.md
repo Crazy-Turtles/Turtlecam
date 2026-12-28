@@ -43,3 +43,9 @@ Snapshot row −6 signals 25 fps conversion from a 30 fps sensor. Key 71 values 
 The camera panels put ISO, shutter, focus and Kelvin tracks inline. Other numeric rows open a track above their choices. See mobile/src/ui/slider.rs for gesture handling, supported keys and value mapping. ISO and shutter use a logarithmic scale with unit increments on the minus and plus buttons. Other tracks snap to the nearest value advertised by the lens or encoder, using the original option index. Auto resets ISO and shutter together. Kelvin and focus have their own Auto states.
 
 For a new slider, add its numeric setting key to slider::supported. Exclude action entries and special values. Java choice indices must fit in two digits. Track and thumb geometry live in theme.rs. In the debug build UI_CHECK 21 simulates an ISO drag after opening panel 13.
+
+## Rotation and input
+
+Android follows the user rotation setting. The two-row layout is active below 680 logical pixels wide. General Settings → Recording contains Background recording (52, reset at launch) and Flash when recording stops (75, persistent, on by default). Both settings are unavailable for still capture.
+
+GPUI must claim TouchDragEvent at Started with prevent_default inside the visible slider bounds. The control tracks the gesture from its initial hit until release or cancellation. Scroll input outside the track stays with the list. Debug UI_CHECK 21 sends GPUI touch events on the ISO track. UI_CHECK 22 simulates an upward swipe in General Settings.

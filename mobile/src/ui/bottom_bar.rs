@@ -1,11 +1,17 @@
 use super::*;
-pub fn bar(s: &Snapshot, cx: &mut Context<Deck>) -> Div {
+pub fn bar(s: &Snapshot, compact: bool, cx: &mut Context<Deck>) -> Div {
     let size = match s.v[72] {
         4 => s.value(45),
         5 => s.value(71),
         1 | 2 => format!("{} × {}", s.raw.0, s.raw.1),
         _ => s.value(10),
     };
+    let mut both = div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .h(px(TOUCH * 2.));
     let mut bar = band().bottom_0().justify_between();
     for (i, (p, title, value, changed)) in [
         (Panel::Lens, "LENS", s.value(38), false),
@@ -34,6 +40,10 @@ pub fn bar(s: &Snapshot, cx: &mut Context<Deck>) -> Div {
     .into_iter()
     .enumerate()
     {
+        if compact && i == 4 {
+            both = both.child(bar);
+            bar = band().bottom(px(TOUCH)).justify_between();
+        }
         bar = bar.child(
             button(30 + i, "", cx, move |d| d.open(p))
                 .flex_col()
@@ -47,7 +57,7 @@ pub fn bar(s: &Snapshot, cx: &mut Context<Deck>) -> Div {
     }
     let lock = s.v[67] == 1 && !matches!(s.v[72], 1 | 2);
     let enabled = Setting::AeLock.enabled(s).is_ok();
-    bar.child(
+    let bar = bar.child(
         button(
             39,
             if s.locked {
@@ -69,5 +79,10 @@ pub fn bar(s: &Snapshot, cx: &mut Context<Deck>) -> Div {
             },
         )
         .text_color(rgb(if lock { ACCENT } else { DIM })),
-    )
+    );
+    if compact {
+        both.child(bar)
+    } else {
+        bar
+    }
 }

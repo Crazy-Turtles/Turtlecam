@@ -26,7 +26,7 @@ The Android app is a development build. A working setting and a qualified produc
 | Tint | Preview tint and independent green adjustment for S-Log3 and HLG | Native Bayer samples stay unchanged |
 | Edge enhancement | Camera2 off, fast or high quality when advertised | Applies to camera processing. No sharpening on sensor mosaic |
 | Free space | Configurable reserve from 256 MiB to 8 GiB presets and a custom MiB field, remaining-time estimate | Best effort. Filesystem failures and other apps can still consume space |
-| Display | Dedicated Dim display control sets window brightness to zero and blacks out the foreground view. Tap to restore. Paired desktop mirroring can request display blanking | No reliable recording through power-button lock or background suspension |
+| Display | General Settings → Recording → Background recording keeps the live view while visible and drains the camera stream after Home or lock. Dim separately blanks the view until tapped | Start in the foreground. Android may interrupt capture if permissions change or the process is killed |
 | Focus | Tap-to-focus, focus lock, continuous AF and manual diopter presets | Actual rear camera AF and remote lock tested. Tap gesture requires on-device touch validation |
 | Audio | Ordinary video audio, 48 kHz mono WAV alongside continuous Bayer or AAC in HEVC. Digital gain and peak meter for RAW video | No headphone monitoring. Device-specific latency, interruption and long-run drift need qualification |
 | Metadata | Shot CSV with static CFA, black/white levels, color transforms, orientation, dynamic black/white levels and rolling shutter skew; lens shading when available, crop origin and optional motion CSV and GCSV | Missing results leave empty fields. No external timecode |

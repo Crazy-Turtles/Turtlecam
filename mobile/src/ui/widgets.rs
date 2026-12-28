@@ -127,7 +127,7 @@ fn row(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Stateful<Div> {
     let toggle = k.values(s).len() == 2
         && k.values(s).contains(&0)
         && k.values(s).contains(&1)
-        && matches!(key,14|24..=26|42|49|52|56|59|67..=69|74);
+        && matches!(key,14|24..=26|42|49|52|56|59|67..=69|74|75);
     let next = if s.v[key] == k.values(s).first().copied().unwrap_or(-1) {
         1
     } else {
@@ -150,18 +150,41 @@ fn row(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Stateful<Div> {
             .flex()
             .flex_col()
             .child(k.title())
+            .when(reason.is_none() && key == 52, |b| {
+                b.child(hint("Start here, then press Home or Power"))
+            })
+            .when(reason.is_none() && key == 75, |b| {
+                b.child(hint("One pulse after a take ends"))
+            })
             .when_some(reason, |b, why| b.child(hint(why))),
     )
-    .child(
+    .child(if toggle && reason.is_none() && matches!(key, 52 | 75) {
+        let on = s.v[key] == 1;
+        div()
+            .w(px(42.))
+            .h(px(24.))
+            .p(px(3.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .bg(rgb(if on { ACCENT } else { SWITCH_OFF }))
+            .when(on, |d| d.justify_end())
+            .child(
+                div()
+                    .rounded_full()
+                    .size(px(18.))
+                    .bg(rgb(if on { CLEAR } else { TEXT })),
+            )
+    } else {
         div()
             .text_color(rgb(if reason.is_some() { DIM } else { ACCENT }))
-            .child(value),
-    )
+            .child(value)
+    })
 }
 fn options(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
     let key = k.key();
     let ruler = matches!(key, 1 | 2 | 23 | 64);
-    let mut list = div().flex().flex_col().w_full();
+    let mut list = div().flex().flex_col().flex_shrink_0().w_full();
     if slider::supported(key) && !ruler {
         list = list.child(slider::slider(k, s, cx));
     }
@@ -183,8 +206,6 @@ fn options(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
     }
     if ruler {
         list = list.child(slider::slider(k, s, cx));
-    }
-    if ruler {
         let mut picks = div().flex().flex_wrap();
         for &(ix, val) in &choices {
             if !match key {
@@ -276,7 +297,7 @@ fn command(key: usize, v: i32, ix: usize) -> i32 {
 impl Deck {
     pub fn popup(&self, s: &Snapshot, p: Panel, cx: &mut Context<Self>) -> impl IntoElement {
         let choice = self.choice.filter(|k| k.enabled(s).is_ok());
-        let full = p == Panel::General && choice.is_none();
+        let full = p == Panel::General;
         let right = matches!(
             p,
             Panel::Wb
@@ -327,6 +348,17 @@ impl Deck {
                 content = content.child(action(401, "Sony S-Log3", 13, s, cx));
             }
             for k in p.items() {
+                if full {
+                    let group = match k {
+                        Setting::Screen => Some("RECORDING"),
+                        Setting::RawFormat => Some("FORMAT AND STORAGE"),
+                        Setting::Destination => Some("DESTINATION"),
+                        _ => None,
+                    };
+                    if let Some(name) = group {
+                        content = content.child(hint(name).mt_2().mb_1());
+                    }
+                }
                 if matches!(k.key(), 1 | 2 | 23 | 64) && k.enabled(s).is_ok() {
                     content = content.child(options(*k, s, cx));
                 } else {
@@ -345,6 +377,8 @@ impl Deck {
                     content = content
                         .child(action(404, "Clip library", 6301, s, cx))
                         .child(action(405, "Presets", 6302, s, cx))
+                        .child(action(407, "Capture profile", 6303, s, cx))
+                        .child(action(408, "Retry interrupted joins", 6304, s, cx))
                         .child(action(406, "Run 10 s preflight", 6201, s, cx));
                 }
                 _ => {}
@@ -357,7 +391,7 @@ impl Deck {
             .flex()
             .flex_col()
             .p_2()
-            .when(full, |d| d.size_full().top_0().left_0())
+            .when(full, |d| d.size_full().top_0().left_0().px_4())
             .when(!full, |d| {
                 let rows = if choice.is_some() {
                     6
@@ -369,28 +403,35 @@ impl Deck {
                         _ => 6,
                     }
                 };
-                let upper = matches!(
-                    p,
-                    Panel::Codec
-                        | Panel::Info
-                        | Panel::Histogram
-                        | Panel::Audio
-                        | Panel::Assist
-                        | Panel::Preview
-                        | Panel::Color
-                        | Panel::Lut
-                        | Panel::Rate
-                );
-                d.when(upper, |d| d.top(px(TOUCH + GAP)))
-                    .when(!upper, |d| d.bottom(px(TOUCH + GAP)))
+                let upper = !self.compact
+                    && matches!(
+                        p,
+                        Panel::Codec
+                            | Panel::Info
+                            | Panel::Histogram
+                            | Panel::Audio
+                            | Panel::Assist
+                            | Panel::Preview
+                            | Panel::Color
+                            | Panel::Lut
+                            | Panel::Rate
+                    );
+                d.when(upper, |d| d.top(px(self.bar_height() + GAP)))
+                    .when(!upper, |d| d.bottom(px(self.bar_height() + GAP)))
                     .h(px(TOUCH * (rows + 1) as f32 + PAD * 2.))
                     .max_h(relative(0.72))
                     .w(px(PANEL_W))
                     .rounded(px(ROUND))
-                    .when(right, |d| d.right(px(REC + PAD * 2.)))
+                    .when(self.compact, |d| {
+                        d.left(px(PAD))
+                            .right(px(PAD))
+                            .w_auto()
+                            .max_h(relative(0.44))
+                    })
+                    .when(right && !self.compact, |d| d.right(px(REC + PAD * 2.)))
                     .when(!right, |d| d.left(px(PAD)))
             })
-            .bg(rgba(PANEL))
+            .bg(rgba(if full { SETTINGS_BG } else { PANEL }))
             .child(
                 div()
                     .flex()

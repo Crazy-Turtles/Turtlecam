@@ -55,7 +55,7 @@ final class ShotReport {
         header();
     }
     private void header()throws IOException{
-        writer.write("frame,sensor_timestamp_ns,iso,exposure_ns,frame_duration_ns,focus_diopters,red_gain,green_even_gain,green_odd_gain,blue_gain,cfa,black_level,white_level,color_transform1,color_transform2,orientation,illuminant1,illuminant2,calibration1,calibration2,forward1,forward2,dynamic_black,dynamic_white,frame_color_transform,rolling_shutter_ns,baked_lut,crop_left,crop_top,sensor_height,shading_be,estimated_missed_total\n");
+        writer.write("frame,sensor_timestamp_ns,iso,exposure_ns,frame_duration_ns,focus_diopters,red_gain,green_even_gain,green_odd_gain,blue_gain,cfa,black_level,white_level,color_transform1,color_transform2,orientation,illuminant1,illuminant2,calibration1,calibration2,forward1,forward2,dynamic_black,dynamic_white,frame_color_transform,rolling_shutter_ns,baked_lut,crop_left,crop_top,sensor_height,shading_be,estimated_missed_total,noise_profile,ois_ns_x_y\n");
     }
     boolean awaiting(long ts){return frames.containsKey(ts) && !results.containsKey(ts);}
     void result(TotalCaptureResult r){
@@ -89,9 +89,25 @@ final class ShotReport {
             else line+=","+csv(java.util.Arrays.toString(r.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)))+
                 ","+csv(r.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL))+","+csv(r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM))+
                 ","+csv(r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW));
-            writer.write(line+","+csv(lutName)+",0,"+cropTop+","+sensorHeight+","+(r==null?"":shading(r))+","+missed+"\n");rows++;
+            writer.write(line+","+csv(lutName)+",0,"+cropTop+","+sensorHeight+","+(r==null?"":shading(r))+","+missed+","+noise(r)+","+ois(r)+"\n");rows++;
             if(remote && android.os.SystemClock.elapsedRealtime()-lastFlush>=500){writer.flush();lastFlush=android.os.SystemClock.elapsedRealtime();}
         }
+    }
+    private static String noise(CaptureResult r){
+        if(r==null)return "";
+        android.util.Pair<Double,Double>[] values=r.get(CaptureResult.SENSOR_NOISE_PROFILE);
+        if(values==null)return "";
+        StringJoiner out=new StringJoiner(";");
+        for(android.util.Pair<Double,Double> v:values)out.add(v.first+" "+v.second);
+        return csv(out);
+    }
+    private static String ois(CaptureResult r){
+        if(r==null)return "";
+        android.hardware.camera2.params.OisSample[] values=r.get(CaptureResult.STATISTICS_OIS_SAMPLES);
+        if(values==null)return "";
+        StringJoiner out=new StringJoiner(";");
+        for(android.hardware.camera2.params.OisSample v:values)out.add(v.getTimestamp()+" "+v.getXshift()+" "+v.getYshift());
+        return csv(out);
     }
     private static String csv(Object value){return "\""+String.valueOf(value).replace("\"","\"\"")+"\"";}
     void finish(boolean keep){

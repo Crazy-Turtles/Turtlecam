@@ -1,5 +1,7 @@
 # TurtleCam production plan
 
+See the [source review and prioritized implementation plan](REFERENCE_PLAN.md) for the next recording, calibration, compatibility and replay improvements.
+
 Decision: GPUI Mobile for Android and an independent Rust engine. Initial validation targets ARM64 Android 13+ and the rear main camera. Expand by measured support. RawCine is the assumed third reference alongside MotionCam Pro and Blackmagic Camera. These are workflow targets. Proprietary integrations require separate access.
 
 ## Architecture and invariants

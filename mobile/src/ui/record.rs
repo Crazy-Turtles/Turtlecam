@@ -15,10 +15,17 @@ impl Deck {
         let mut rail = div()
             .absolute()
             .right(px(PAD))
-            .top(relative(0.5))
+            .top(relative(if self.compact && self.panel.is_some() {
+                0.31
+            } else {
+                0.5
+            }))
             .mt(px(-REC / 2.))
             .flex()
-            .flex_col()
+            .when(self.compact && self.panel.is_some(), |d| {
+                d.flex_row_reverse()
+            })
+            .when(!self.compact || self.panel.is_none(), |d| d.flex_col())
             .items_center()
             .gap(px(GAP));
         rail = rail

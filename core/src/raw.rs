@@ -341,9 +341,110 @@ pub fn half_bayer(
     }
     Ok(())
 }
+/// Sparse 2x2 CFA sampling. The first 80 output bytes hold 16 histogram bins,
+/// RGB hit counts and clipped sites. Optional RGBA mask follows.
+pub fn meter_bayer(
+    data: &[u8],
+    shape: [usize; 3],
+    packed: bool,
+    phase: u8,
+    white: u32,
+    black: [u32; 4],
+    out: &mut [u8],
+) -> bool {
+    let [w, h, pitch] = shape;
+    if !(4..=32768).contains(&w)
+        || !(2..=32768).contains(&h)
+        || phase > 3
+        || white == 0
+        || white > 65535
+        || pitch > 262144
+        || pitch < (if packed { w.div_ceil(4) * 5 } else { w * 2 })
+        || data.len() < (h - 1) * pitch + if packed { w.div_ceil(4) * 5 } else { w * 2 }
+    {
+        return false;
+    }
+    let sites = ((w + 28) / 32) * ((h + 30) / 32);
+    if out.len() < 80 || (out.len() > 80 && out.len() < 80 + 4 * sites) {
+        return false;
+    }
+    let mut bins = [0u32; 20];
+    let limit = if packed { 1023 } else { white };
+    let threshold = black.map(|b| (0.98 + 0.02 * b as f64 / white as f64) * limit as f64);
+    let mut pos = 80;
+    for y in (0..h - 1).step_by(32) {
+        for x in (0..w - 3).step_by(32) {
+            let mut hit = false;
+            for (i, &minimum) in threshold.iter().enumerate() {
+                let row = (y + i / 2) * pitch;
+                let v = if packed {
+                    let p = row + x / 4 * 5;
+                    u32::from(data[p + i % 2]) * 4 + u32::from((data[p + 4] >> (2 * (i % 2))) & 3)
+                } else {
+                    let p = row + 2 * (x + i % 2);
+                    u32::from(u16::from_le_bytes([data[p], data[p + 1]]))
+                };
+                bins[(16 * v / limit).min(15) as usize] += 1;
+                if v as f64 >= minimum {
+                    bins[16 + [0, 1, 1, 2][phase as usize ^ i]] += 1;
+                    hit = true;
+                }
+            }
+            bins[19] += u32::from(hit);
+            if out.len() > 80 {
+                out[pos..pos + 4].copy_from_slice(&[0, 0, 0, if hit { 255 } else { 0 }]);
+                pos += 4;
+            }
+        }
+    }
+    for (n, b) in bins.iter().zip(out.as_chunks_mut::<4>().0) {
+        b.copy_from_slice(&n.to_le_bytes());
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sparse_meter_handles_padding_and_rejects_short_buffers() {
+        let mut out = [0u8; 84];
+        let mut src = [0u8; 16];
+        src[0] = 255;
+        assert!(super::meter_bayer(
+            &src,
+            [4, 2, 8],
+            true,
+            0,
+            1023,
+            [64; 4],
+            &mut out
+        ));
+        assert_eq!(
+            (out[0], out[60], out[64], out[76], out[83]),
+            (3, 1, 1, 1, 255)
+        );
+        assert!(!super::meter_bayer(
+            &src[..12],
+            [4, 2, 8],
+            true,
+            0,
+            1023,
+            [64; 4],
+            &mut out
+        ));
+        src[1] = 3;
+        assert!(super::meter_bayer(
+            &src,
+            [4, 2, 8],
+            false,
+            3,
+            1023,
+            [64; 4],
+            &mut out
+        ));
+        assert_eq!((out[64], out[72]), (0, 1));
+    }
     #[test]
     fn packed_tiles_all_widths_and_partial() {
         for width in 0..=8 {

@@ -1,9 +1,10 @@
 use std::{
     fs::File,
-    io::{self, BufReader, BufWriter, Write},
+    io::{self, BufReader, BufWriter, Seek, Write},
 };
 use turtle_core::raw;
 enum Output {
+    Index,
     Recover(Box<dyn Write>),
     Bayer(Box<dyn Write>),
 }
@@ -11,7 +12,7 @@ fn main() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
     let mut src = BufReader::new(File::open(
         args.next()
-            .expect("traw INPUT [RECOVERED | --bayer16 OUTPUT | --frame-stream]"),
+            .expect("traw INPUT [RECOVERED | --bayer16 OUTPUT | --frame-stream | --index]"),
     )?);
     let mut dst = match args.next() {
         Some(flag) if flag == "--bayer16" => {
@@ -25,6 +26,7 @@ fn main() -> io::Result<()> {
         Some(flag) if flag == "--frame-stream" => {
             Some(Output::Recover(Box::new(BufWriter::new(io::stdout()))))
         }
+        Some(flag) if flag == "--index" => Some(Output::Index),
         Some(path) => Some(Output::Recover(Box::new(BufWriter::new(File::create_new(
             path,
         )?)))),
@@ -40,6 +42,7 @@ fn main() -> io::Result<()> {
     let mut count = 0;
     let mut gap = 0;
     loop {
+        let offset = src.stream_position()?;
         let f = match raw::read(&mut src) {
             Ok(None) => break,
             Ok(Some(f)) => f,
@@ -74,6 +77,15 @@ fn main() -> io::Result<()> {
                 &f.data,
             )?
         }
+        if matches!(dst, Some(Output::Index)) {
+            println!(
+                "{count},{offset},{},{},{},{}",
+                src.stream_position()? - offset,
+                f.timestamp_ns,
+                f.width,
+                f.height
+            );
+        }
         count += 1;
         last = Some(f.timestamp_ns);
         if limit.is_some_and(|max| count >= max) {
@@ -83,7 +95,7 @@ fn main() -> io::Result<()> {
     match dst.as_mut() {
         Some(Output::Recover(out)) => out.flush()?,
         Some(Output::Bayer(out)) => out.flush()?,
-        None => (),
+        Some(Output::Index) | None => (),
     }
     if let Some(end) = last.filter(|&end| end > first) {
         eprintln!(

@@ -3,7 +3,7 @@ use super::settings::name;
 pub struct Snapshot {
     pub convert25: bool,
     pub check: i32,
-    pub v: [i32; 75],
+    pub v: [i32; 76],
     pub options: Vec<Vec<i32>>,
     pub status: u32,
     pub iso: i32,
@@ -64,8 +64,8 @@ impl Snapshot {
         let mut s = Self {
             convert25: false,
             check: 0,
-            v: [0; 75],
-            options: vec![vec![]; 75],
+            v: [0; 76],
+            options: vec![vec![]; 76],
             status,
             iso,
             us,
@@ -112,7 +112,7 @@ impl Snapshot {
                         format!("{side} {}", -key - 99)
                     });
                 }
-                0..=74 => {
+                0..=75 => {
                     s.v[key as usize] = val;
                     s.options[key as usize] = n.collect();
                 }

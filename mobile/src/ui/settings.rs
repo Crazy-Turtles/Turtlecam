@@ -64,6 +64,7 @@ pub enum Setting {
     Mode = 72,
     Transfer = 73,
     Clip = 74,
+    StopFlash = 75,
 }
 impl Setting {
     pub const ALL: &'static [Self] = &[
@@ -129,6 +130,7 @@ impl Setting {
         Self::Mode,
         Self::Transfer,
         Self::Clip,
+        Self::StopFlash,
     ];
     pub fn key(self) -> usize {
         self as usize
@@ -180,7 +182,7 @@ impl Setting {
             Self::Compression => Panel::General,
             Self::Destination => Panel::General,
             Self::SampleRate => Panel::General,
-            Self::Screen => Panel::Preview,
+            Self::Screen | Self::StopFlash => Panel::General,
             Self::Quality => Panel::Rate,
             Self::Strength => Panel::Lut,
             Self::Bake => Panel::Lut,
@@ -245,7 +247,7 @@ impl Setting {
             69 if v[23] >= 0 => "Manual focus is fixed",
             67 if still => "Video modes only",
             68 if v[64] > 0 => "Manual WB is fixed",
-            42 | 52 if still => "Video modes only",
+            42 | 52 | 75 if still => "Video modes only",
             _ if self.values(s).is_empty() => "Unavailable on this lens",
             _ if self.values(s).len() == 1 && k != 1 && k != 2 => "Only supported value",
             _ => return Ok(()),
@@ -253,7 +255,7 @@ impl Setting {
         Err(why)
     }
 }
-const TITLES: [&str; 75] = [
+const TITLES: [&str; 76] = [
     "",
     "ISO",
     "Shutter",
@@ -329,6 +331,7 @@ const TITLES: [&str; 75] = [
     "Mode",
     "Transfer Function",
     "Clipping warning",
+    "Flash when recording stops",
 ];
 pub fn name(k: usize, v: i32) -> String {
     let choice = |s: &[&str]| s.get(v as usize).unwrap_or(&"Auto").to_string();
@@ -399,7 +402,7 @@ pub fn name(k: usize, v: i32) -> String {
         ]),
         53 => choice(&["Constant quality", "Variable bitrate", "Constant bitrate"]),
         54 => choice(&["Low", "Medium", "High"]),
-        52 => choice(&["Normal preview", "Power to lock · Home to leave"]),
+        52 => choice(&["Off", "On"]),
         51 => {
             if v == 0 {
                 "Camera frame rate".into()

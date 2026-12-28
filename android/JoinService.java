@@ -15,6 +15,45 @@ import java.util.*;
 /** Serialized, lossless MP4 remux. Only published parts are inputs. */
 public final class JoinService extends IntentService {
     public JoinService(){super("TurtleJoin");}
+    private static SharedPreferences queue(Context c){return c.getSharedPreferences("join-v1",MODE_PRIVATE);}
+    static int retry(Context c){
+        int count=0;
+        for(String name:queue(c).getAll().keySet()){
+            try{enqueue(c,name);count++;}
+            catch(RuntimeException e){Log.w("TurtleCam","Cannot resume join",e);}
+        }
+        return count;
+    }
+    private static void enqueue(Context c,String name){
+        c.startForegroundService(new Intent(c,JoinService.class).putExtra("name",name));
+    }
+    private boolean restore(Intent job)throws Exception{
+        String name=job.getStringExtra("name");
+        String text=queue(this).getString(name,null);
+        if(text==null)return false;
+        org.json.JSONObject info=new org.json.JSONObject(text);
+        if(info.has("output")){
+            Uri out=Uri.parse(info.getString("output"));
+            try(android.database.Cursor row=getContentResolver().query(out,new String[]{"is_pending","_display_name"},null,null,null)){
+                if(row==null)throw new IOException("Cannot check previous output");
+                if(row.moveToFirst() && row.getInt(0)==0){
+                    if(!name.equals(row.getString(1)))throw new IOException("Inspect previous output");
+                    queue(this).edit().remove(name).commit();
+                    return false;
+                }
+            }
+        }
+        org.json.JSONArray list=info.getJSONArray("parts");
+        ArrayList<Uri> parts=new ArrayList<>();
+        long[] times=new long[list.length()];
+        for(int i=0;i<times.length;i++){
+            parts.add(Uri.parse(list.getJSONArray(i).getString(0)));
+            times[i]=list.getJSONArray(i).getLong(1);
+        }
+        job.putParcelableArrayListExtra("parts",parts).putExtra("times",times)
+            .putExtra("frames",info.getLong("frames")).putExtra("log",info.getBoolean("log")).putExtra("reserve",info.getLong("reserve"));
+        return true;
+    }
     static final class Take {
         final ArrayList<Uri> parts=new ArrayList<>();
         final ArrayList<Long> starts=new ArrayList<>();
@@ -24,13 +63,13 @@ public final class JoinService extends IntentService {
         void add(Uri uri,long us){parts.add(uri);starts.add(us);}
         void finish(Context c,long reserve,long frames){
             if(parts.size()<2)return;
-            long[] times=new long[starts.size()];
-            for(int i=0;i<times.length;i++)times[i]=starts.get(i);
             try{
-                c.startForegroundService(new Intent(c,JoinService.class)
-                    .putParcelableArrayListExtra("parts",parts).putExtra("times",times)
-                    .putExtra("frames",frames).putExtra("log",log).putExtra("name",name).putExtra("reserve",reserve));
-            }catch(RuntimeException e){Log.w("TurtleCam","Cannot start join, parts retained",e);}
+                org.json.JSONArray list=new org.json.JSONArray();
+                for(int i=0;i<parts.size();i++)list.put(new org.json.JSONArray().put(parts.get(i).toString()).put(starts.get(i).longValue()));
+                String text=new org.json.JSONObject().put("parts",list).put("frames",frames).put("log",log).put("reserve",reserve).toString();
+                if(!queue(c).edit().putString(name,text).commit())throw new IOException("Cannot save join");
+                enqueue(c,name);
+            }catch(Exception e){Log.w("TurtleCam","Cannot start join, parts retained",e);}
         }
     }
     private Notification notice(String text){
@@ -49,6 +88,7 @@ public final class JoinService extends IntentService {
         String result="Video joined";
         try{
             lock.acquire(3600000);
+            if(!restore(job))return;
             join(job);
         }catch(Exception e){
             Log.w("TurtleCam","Join incomplete",e);
@@ -97,6 +137,10 @@ public final class JoinService extends IntentService {
         if(out==null)throw new IOException("Cannot create video");
         boolean published=false;
         try{
+            String name=job.getStringExtra("name");
+            SharedPreferences jobs=queue(this);
+            String text=new org.json.JSONObject(jobs.getString(name,null)).put("output",out.toString()).toString();
+            if(!jobs.edit().putString(name,text).commit())throw new IOException("Cannot journal output");
             try(ParcelFileDescriptor fd=cr.openFileDescriptor(out,"rw")){
                 MediaMuxer mux=new MediaMuxer(fd.getFileDescriptor(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
                 try{
@@ -120,6 +164,7 @@ public final class JoinService extends IntentService {
             row.put("is_pending",0);
             if(cr.update(out,row,null,null)!=1)throw new IOException("Cannot publish");
             published=true;
+            if(!jobs.edit().remove(name).commit())throw new IOException("Joined, parts retained");
             for(Uri part:parts)if(cr.delete(part,null,null)!=1)throw new IOException("Extra part retained");
         }finally{if(!published)getContentResolver().delete(out,null,null);}
     }

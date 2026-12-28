@@ -23,6 +23,8 @@ pub(super) struct Deck {
     pub(super) data: String,
     pub(super) clock: Instant,
     pub(super) tick: u64,
+    pub(super) bars: u8,
+    compact: bool,
     drag: Option<i32>,
     last_check: i32,
     panel: Option<Panel>,
@@ -38,6 +40,8 @@ impl Deck {
             data: snapshot(),
             clock: Instant::now(),
             tick: 0,
+            bars: 0,
+            compact: false,
             drag: None,
             last_check: 0,
             panel: None,
@@ -47,8 +51,16 @@ impl Deck {
             notice: String::new(),
         }
     }
+    fn bar_height(&self) -> f32 {
+        if self.compact {
+            TOUCH * 2.
+        } else {
+            TOUCH
+        }
+    }
     fn open(&mut self, p: Panel) {
         self.choice = None;
+        self.drag = None;
         self.notice.clear();
         self.panel = if self.panel == Some(p) { None } else { Some(p) };
     }
@@ -60,7 +72,19 @@ impl Deck {
 }
 impl Render for Deck {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let s = Snapshot::parse(&self.data);
+        self.compact = _window.viewport_size().width < px(680.);
+        let mut s = Snapshot::parse(&self.data);
+        // Keep the thumb under the finger between Java snapshot polls.
+        if let Some(cmd) = self.drag {
+            if cmd >= 100000 {
+                s.v[(cmd / 100000) as usize] = cmd % 100000;
+            } else {
+                let key = (cmd / 100) as usize;
+                if let Some(&v) = s.options[key].get((cmd % 100) as usize) {
+                    s.v[key] = v;
+                }
+            }
+        }
         let now = self.clock.elapsed().as_millis() as u64;
         self.engine.observe(s.status, now);
         #[cfg(debug_assertions)]
@@ -99,35 +123,47 @@ impl Render for Deck {
                     let Some(b) = slider::ISO_BOUNDS.with(|v| v.get()) else {
                         return;
                     };
-                    let mut position = b.center();
-                    position.x = b.origin.x + b.size.width * 0.2;
-                    window.dispatch_event(
-                        PlatformInput::MouseDown(MouseDownEvent {
-                            button: MouseButton::Left,
-                            position,
-                            click_count: 1,
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    position.x = b.origin.x + b.size.width * 0.63;
-                    window.dispatch_event(
-                        PlatformInput::MouseMove(MouseMoveEvent {
-                            position,
-                            pressed_button: Some(MouseButton::Left),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.dispatch_event(
-                        PlatformInput::MouseUp(MouseUpEvent {
-                            button: MouseButton::Left,
-                            position,
-                            click_count: 1,
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
+                    for (phase, x) in [
+                        (TouchPhase::Started, 0.2),
+                        (TouchPhase::Moved, 0.4),
+                        (TouchPhase::Moved, 0.63),
+                        (TouchPhase::Ended, 0.63),
+                    ] {
+                        window.dispatch_event(
+                            PlatformInput::Touch(TouchEvent {
+                                id: TouchId(1),
+                                phase,
+                                position: point(b.origin.x + b.size.width * x, b.center().y),
+                                predicted_position: None,
+                                force: None,
+                            }),
+                            cx,
+                        );
+                    }
+                });
+            }
+            if target == 22 {
+                self.panel = Some(Panel::General);
+                _window.defer(cx, |window, cx| {
+                    let size = window.viewport_size();
+                    for (phase, y) in [
+                        (TouchPhase::Started, 0.87),
+                        (TouchPhase::Moved, 0.74),
+                        (TouchPhase::Moved, 0.46),
+                        (TouchPhase::Moved, 0.25),
+                        (TouchPhase::Ended, 0.25),
+                    ] {
+                        window.dispatch_event(
+                            PlatformInput::Touch(TouchEvent {
+                                id: TouchId(1),
+                                phase,
+                                position: point(size.width * 0.5, size.height * y),
+                                predicted_position: None,
+                                force: None,
+                            }),
+                            cx,
+                        );
+                    }
                 });
             }
             if target == 19 {
@@ -185,10 +221,12 @@ impl Render for Deck {
                 }),
             ));
         root = root
-            .child(top_bar::bar(&s, cx))
-            .child(bottom_bar::bar(&s, cx))
+            .child(top_bar::bar(&s, self.compact, cx))
+            .child(bottom_bar::bar(&s, self.compact, cx))
             .child(self.overlays(&s, cx))
-            .child(mode_menu::menu(&s, cx))
+            .when(!self.compact || self.panel.is_none(), |d| {
+                d.child(mode_menu::menu(&s, self.bar_height(), cx))
+            })
             .child(self.record(&s, cx));
         if let Some(panel) = self.panel {
             root = root.child(self.popup(&s, panel, cx));

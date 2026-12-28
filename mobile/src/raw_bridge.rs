@@ -290,3 +290,51 @@ extern "system" fn Java_dev_turtle_cam_RawWriter_encode(
     }
     cursor.position() as i32
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_turtle_cam_Capture_meterBayer(
+    env: JNIEnv,
+    _class: JClass,
+    src: JByteBuffer,
+    dst: JByteBuffer,
+    w: i32,
+    h: i32,
+    pitch: i32,
+    packed: u8,
+    phase: i32,
+    white: i32,
+    a: i32,
+    b: i32,
+    c: i32,
+    d: i32,
+) -> u8 {
+    let (Ok(p), Ok(n), Ok(q), Ok(m)) = (
+        env.get_direct_buffer_address(&src),
+        env.get_direct_buffer_capacity(&src),
+        env.get_direct_buffer_address(&dst),
+        env.get_direct_buffer_capacity(&dst),
+    ) else {
+        return 0;
+    };
+    if p.is_null()
+        || q.is_null()
+        || n > isize::MAX as usize
+        || m > isize::MAX as usize
+        || ((p as usize) < (q as usize).saturating_add(m)
+            && (q as usize) < (p as usize).saturating_add(n))
+    {
+        return 0;
+    }
+    // Both direct buffers are owned by the capture callback until JNI returns.
+    unsafe {
+        turtle_core::raw::meter_bayer(
+            std::slice::from_raw_parts(p, n),
+            [w as usize, h as usize, pitch as usize],
+            packed != 0,
+            phase as u8,
+            white as u32,
+            [a as u32, b as u32, c as u32, d as u32],
+            std::slice::from_raw_parts_mut(q, m),
+        ) as u8
+    }
+}

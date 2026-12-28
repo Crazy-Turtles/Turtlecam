@@ -45,16 +45,16 @@ final class RemoteLink implements AutoCloseable {
                             byte[] lut=input.readNBytes(length);
                             if(lut.length!=length){out.println("INVALID");break;}
                             capture.importRemoteLut(lut);out.println("OK");break;
-                        case "LIVE":
+                        case "LIVE_LOW": case "LIVE":
                             if(!viewing.compareAndSet(false,true))break;
-                            try{capture.streamPreview(peer.getOutputStream());}finally{viewing.set(false);}
+                            try{capture.streamPreview(peer.getOutputStream(),"LIVE_LOW".equals(args[0]));}finally{viewing.set(false);}
                             break;
                         case "UI_CHECK":
                             out.println(capture.checkPanel(Integer.parseInt(args[1]))?"OK":"DENIED");break;
                         case "SNAP":out.println(capture.snapshot());break;
                         case "CMD":
                             int cmd=Integer.parseInt(args[1]);
-                            if(cmd<0 || (cmd>13 && cmd<1000) || (cmd>=7500 && cmd<100000) || cmd>300000){out.println("INVALID");break;}
+                            if(cmd<0 || (cmd>13 && cmd<1000) || (cmd>=7600 && cmd<100000) || cmd>300000){out.println("INVALID");break;}
                             capture.exchange(cmd);out.println("OK");break;
                         case "FOCUS":
                             int x=Integer.parseInt(args[1]),y=Integer.parseInt(args[2]);

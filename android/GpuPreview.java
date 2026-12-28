@@ -30,9 +30,28 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
     final java.util.concurrent.atomic.AtomicInteger renderedFrames=new java.util.concurrent.atomic.AtomicInteger();
     private int monitorWidth,monitorHeight,rawTexture,allocatedWidth,allocatedHeight;
     private volatile long receivedAt,uploadedAt;
-    private volatile boolean hidden;
+    private volatile boolean hidden,resumePending;
+    @Override public void onPause(){
+        hidden=true;
+        super.onPause();
+        synchronized(this){
+            freshRgb.set(false);
+            frameFree.set(true);
+            uploadedAt=receivedAt=0;
+            valid=false;
+        }
+    }
+    @Override public void onResume(){
+        hidden=false;
+        resumePending=true;
+        super.onResume();
+    }
+    boolean visibleForMonitor(){return !hidden && valid;}
+    boolean hasLiveMonitor(){
+        return fromRaw && valid && uploadedAt>0 && android.os.SystemClock.elapsedRealtime()-uploadedAt<150;
+    }
     private boolean useProcessed;
-    synchronized void resetMonitor(boolean off){
+    synchronized void resetMonitor(){
         removeCallbacks(expiry);
         monitorPixels=null;rawMask=false;pendingMask=null;clipPermille=-1;
         freshRgb.set(false);
@@ -40,7 +59,6 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         baked=false;
         fromRaw=false;
         receivedAt=uploadedAt=0;
-        hidden=off;
         requestRender();
     }
     private boolean glOk(String operation){
@@ -143,32 +161,41 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
     private final java.util.concurrent.ArrayBlockingQueue<ByteBuffer> freshFrames=new java.util.concurrent.ArrayBlockingQueue<>(2);
     private int liveTex,liveFbo;
     private static final int LIVE_W=640,LIVE_H=360;
-    void stream(java.io.OutputStream out)throws Exception{
-        byte[] packet=new byte[LIVE_W*LIVE_H*4];
+    private volatile boolean lowStream;
+    private long nextStream;
+    void stream(java.io.OutputStream out,boolean low)throws Exception{
+        lowStream=low;
+        byte[] packet=new byte[LIVE_W*LIVE_H*(low?1:4)];
         freshFrames.drainTo(freeFrames);
         try{
             while(true){
                 streamUntil=android.os.SystemClock.elapsedRealtime()+2000;
                 ByteBuffer frame=freshFrames.poll(3,java.util.concurrent.TimeUnit.SECONDS);
                 if(frame==null)return;
-                try{frame.rewind();frame.get(packet);}finally{freeFrames.offer(frame);}
+                try{frame.rewind();if(frame.remaining()!=packet.length)continue;frame.get(packet);}finally{freeFrames.offer(frame);}
                 out.write(packet);out.flush();
             }
         }finally{streamUntil=0;}
     }
     private void streamFrame(){
-        if(android.os.SystemClock.elapsedRealtime()>=streamUntil)return;
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(now>=streamUntil)return;
+        boolean low=lowStream;
+        if(low && now<nextStream)return;
+        nextStream=now+100;
+        int sw=low?LIVE_W/2:LIVE_W,sh=low?LIVE_H/2:LIVE_H;
         ByteBuffer frame=freeFrames.poll();
         if(frame==null)return;
         int w=getWidth(),h=getHeight();
         glBindFramebuffer(GL_FRAMEBUFFER,liveFbo);
         glClear(GL_COLOR_BUFFER_BIT);
-        glViewport(frameX*LIVE_W/w,(h-frameH)*LIVE_H/(2*h),frameW*LIVE_W/w,frameH*LIVE_H/h);
+        glViewport(frameX*sw/w,(h-frameH)*sh/(2*h),frameW*sw/w,frameH*sh/h);
         glUseProgram(program);
         glBindTexture(GL_TEXTURE_EXTERNAL_OES,texture);
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
         frame.clear();
-        glReadPixels(0,0,LIVE_W,LIVE_H,GL_RGBA,GL_UNSIGNED_BYTE,frame);
+        frame.clear();frame.limit(sw*sh*4);
+        glReadPixels(0,0,sw,sh,GL_RGBA,GL_UNSIGNED_BYTE,frame);
         glBindFramebuffer(GL_FRAMEBUFFER,0);
         glViewport(0,0,w,h);
         glBindTexture(GL_TEXTURE_2D,0);
@@ -365,6 +392,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
                 if(!fromRaw || android.os.SystemClock.elapsedRealtime()-receivedAt>55)requestRender();
             });
             Log.i("TurtleCam","Preview GPU "+glGetString(GL_RENDERER));
+            resumePending=false;
             post(()->host.gpuReady(input));
         }catch(RuntimeException e){Log.e("TurtleCam","Preview setup",e);post(()->host.gpuReady(null));}
     }
@@ -374,6 +402,11 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
             glClearColor(0,0,0,1);
             glClear(GL_COLOR_BUFFER_BIT);
             return;
+        }
+        if(resumePending && camera!=null && !camera.isReleased()){
+            resumePending=false;
+            SurfaceTexture resumed=camera;
+            post(()->host.gpuReady(resumed));
         }
         if(camera==null || camera.isReleased())return;
         if(pending.getAndSet(false)){

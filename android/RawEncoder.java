@@ -30,6 +30,7 @@ final class RawEncoder implements AutoCloseable {
     }
     private volatile long last;
     private int rate,audioKbps;
+    int meter(){SyncAudio a=audio;return a==null?0:a.meter();}
     int peak(){SyncAudio a=audio;return a==null?0:a.peak();}
     void microphone(int kbps,int gainDb)throws Exception{
         audio=new SyncAudio();
@@ -90,7 +91,7 @@ final class RawEncoder implements AutoCloseable {
     }
     void monitor(GpuPreview view){monitor=view;view.fromRaw=true;}
     private void updateMonitor(){
-        if(monitor==null || !monitor.frameFree.compareAndSet(true,false))return;
+        if(monitor==null || jobs.size()>=2 || !monitor.visibleForMonitor() || !monitor.frameFree.compareAndSet(true,false))return;
         int n=(width/4)*(height/4)*4;
         glBindBuffer(GL_SHADER_STORAGE_BUFFER,monitorBuffer);
         java.nio.ByteBuffer pixels=(java.nio.ByteBuffer)glMapBufferRange(GL_SHADER_STORAGE_BUFFER,0,n,GL_MAP_READ_BIT);
@@ -443,13 +444,19 @@ final class RawEncoder implements AutoCloseable {
         glUniform1f(loc("white"),white);
         glUniform4f(loc("pedestal"),black[0],black[1],black[2],black[3]);
     }
+    CaptureTrace trace;
     private static final class Job {
         final Image image;
         final TotalCaptureResult meta;
         final long time;
         Job(Image i,TotalCaptureResult m,long t){image=i;meta=m;time=t;}
     }
-    private final ArrayBlockingQueue<Job> jobs=new ArrayBlockingQueue<>(2);
+    private final ArrayBlockingQueue<Job> jobs;
+    RawEncoder(boolean background){
+        // Recreating the preview GL context on return can transiently stall
+        // the GPU. Keep two extra slots within the existing six-image limit.
+        jobs=new ArrayBlockingQueue<>(background?4:2);
+    }
     private final AtomicReference<Throwable> error=new AtomicReference<>();
     private volatile boolean ending,gpuFinished,abort;
     private Thread gpu,muxWorker;
@@ -467,7 +474,7 @@ final class RawEncoder implements AutoCloseable {
                 while(!abort && (!ending || !jobs.isEmpty())){
                     Job job=jobs.poll(15,TimeUnit.MILLISECONDS);
                     if(job==null)continue;
-                    try{process(job.image,job.meta,job.time);}
+                    try{process(job.image,job.meta,job.time);trace.submitted(job.time);}
                     finally{job.image.close();}
                 }
                 if(!abort && queuedTimestamp>0)sendPending();
@@ -503,7 +510,9 @@ final class RawEncoder implements AutoCloseable {
     }
     boolean submit(Image image,TotalCaptureResult meta,long sensorNs)throws Exception{
         checkWorkers();
+        long start=android.os.SystemClock.elapsedRealtimeNanos();
         if(!jobs.offer(new Job(image,meta,sensorNs),8,TimeUnit.MILLISECONDS))return false;
+        trace.waitNs=Math.max(trace.waitNs,android.os.SystemClock.elapsedRealtimeNanos()-start);
         peakQueue=Math.max(peakQueue,jobs.size());
         return true;
     }
@@ -606,6 +615,7 @@ final class RawEncoder implements AutoCloseable {
                         }
                         info.presentationTimeUs=timestamp-partStart;
                         mux.writeSampleData(track,codec.getOutputBuffer(index),info);
+                        trace.muxed(timestamp);
                         frames++;
                         encodedBytes+=info.size;
                         partBytes+=info.size;
@@ -642,7 +652,7 @@ final class RawEncoder implements AutoCloseable {
     public void close(){
         try{joinWorkers();}catch(InterruptedException e){Thread.currentThread().interrupt();}
         if(shared!=null){shared.close();shared=null;}
-        if(monitor!=null){monitor.resetMonitor(false);monitor=null;}
+        if(monitor!=null){monitor.resetMonitor();monitor=null;}
         if(audio!=null)audio.close();
         if(display!=null && display!=EGL_NO_DISPLAY){
             eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);

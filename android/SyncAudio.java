@@ -6,7 +6,7 @@ import android.util.Log;
 import java.io.*;
 import java.nio.*;
 
-// Pumped by the mux worker for Direct Log, otherwise by the capture handler. The microphone ring buffers video pipeline latency.
+// One reader owns the mic. The meter sees each block immediately while the muxer consumes the timestamp-aligned prefix.
 // Sample zero is the first accepted Bayer frame in the BOOTTIME clock.
 final class SyncAudio implements AutoCloseable {
     private static final int RATE=48000;
@@ -22,13 +22,68 @@ final class SyncAudio implements AutoCloseable {
     private final AudioTimestamp clock=new AudioTimestamp();
 
     private float gain=1;
+    private final byte[] ring=new byte[4*RATE*2];
+    private int head,used;
+    private volatile boolean stopping;
+    private volatile IOException failure;
+    private Thread reader;
     private volatile int peak;
-    int peak(){int value=peak;peak=0;return value;}
+    private volatile long lastBlock;
+    private int polls;
+    private long ageSum,maxAge;
+    int peak(){return SystemClock.elapsedRealtime()-lastBlock<100?peak:0;}
+    synchronized int meter(){
+        long age=SystemClock.elapsedRealtime()-lastBlock;
+        if(lastBlock==0 || stopping)return 0;
+        polls++;ageSum+=age;maxAge=Math.max(maxAge,age);
+        return peak();
+    }
+    private void capture(){
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
+        byte[] block=new byte[RATE/100*2];
+        try{
+            while(!stopping){
+                int n=mic.read(block,0,block.length,AudioRecord.READ_BLOCKING);
+                if(stopping)return;
+                if(n<=0)throw new IOException("Microphone read failed "+n);
+                int high=0;
+                for(int i=0;i<n;i+=2)high=Math.max(high,Math.abs((block[i]&255)|(block[i+1]<<8)));
+                int value=Math.min(32768,Math.round(high*gain));
+                synchronized(this){
+                    if(n>ring.length-used)throw new IOException("Microphone queue overflow");
+                    int tail=(head+used)%ring.length;
+                    int first=Math.min(n,ring.length-tail);
+                    System.arraycopy(block,0,ring,tail,first);
+                    System.arraycopy(block,first,ring,0,n-first);
+                    used+=n;
+                    // Instant attack and a short decay so transients survive a UI tick.
+                    peak=Math.max(value,peak*8/10);
+                    lastBlock=SystemClock.elapsedRealtime();
+                }
+            }
+        }catch(Exception e){if(!stopping)failure=new IOException("Microphone capture failed",e);}
+    }
+    private synchronized int readPcm(int bytes)throws IOException{
+        if(failure!=null)throw failure;
+        if(used<bytes)return 0;
+        int first=Math.min(bytes,ring.length-head);
+        System.arraycopy(ring,head,scratch,0,first);
+        System.arraycopy(ring,0,scratch,first,bytes-first);
+        head=(head+bytes)%ring.length;
+        used-=bytes;
+        return bytes;
+    }
+    private void stopReader(){
+        if(reader==null)return;
+        stopping=true;
+        try{mic.stop();}catch(IllegalStateException ignored){}
+        try{reader.join(500);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+        reader=null;
+    }
     private void applyGain(int bytes){
         for(int i=0;i<bytes;i+=2){
             int pcm=(scratch[i]&255)|(scratch[i+1]<<8);
             int v=Math.max(-32768,Math.min(32767,Math.round(pcm*gain)));
-            peak=Math.max(peak,Math.abs(v));
             scratch[i]=(byte)v;scratch[i+1]=(byte)(v>>8);
         }
     }
@@ -47,6 +102,8 @@ final class SyncAudio implements AutoCloseable {
             AudioFormat.ENCODING_PCM_16BIT,4*RATE*2);
         mic.startRecording();
         if(mic.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING)throw new IOException("Microphone unavailable");
+        reader=new Thread(this::capture,"LiveMic");
+        reader.start();
     }
     static void impulseCheck(File file)throws Exception{
         MediaMuxer target=new MediaMuxer(file.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
@@ -109,7 +166,7 @@ final class SyncAudio implements AutoCloseable {
         while(position<origin+target){
             int count=(int)Math.min(1024,position<origin?origin-position:origin+target-position);
             if(!finish && position>=origin && count<1024)break;
-            int n=mic.read(scratch,0,count*2,AudioRecord.READ_NON_BLOCKING);
+            int n=readPcm(count*2);
             if(n<0 || SystemClock.elapsedRealtime()>deadline)throw new IOException("Microphone stalled");
             if(n==0){if(!finish)break;SystemClock.sleep(2);continue;}
             if(position>=origin){
@@ -125,7 +182,8 @@ final class SyncAudio implements AutoCloseable {
         if(finish){
             long drift=mic.getTimestamp(clock,AudioTimestamp.TIMEBASE_BOOTTIME)==AudioRecord.SUCCESS?
                 clock.framePosition+samples(first-clock.nanoTime)-origin:Long.MIN_VALUE;
-            mic.stop();
+            stopReader();
+            if(polls>0)Log.i("TurtleCam","Meter polls="+polls+" meanBlockAgeMs="+(ageSum/(double)polls)+" maxBlockAgeMs="+maxAge);
             if(codec!=null)feed(0,true);
             if(remote!=null){long count=remote.finish();if(count!=written*2)throw new IOException("Laptop audio byte mismatch");Log.i("TurtleCam","Laptop confirmed audio bytes="+count);}
             Log.i("TurtleCam","Audio samples="+written+" packets="+packets+" clockDriftSamples="+drift);
@@ -164,6 +222,7 @@ final class SyncAudio implements AutoCloseable {
     }
     public void close(){
         if(remote!=null){remote.close();remote=null;}
+        stopReader();
         if(mic!=null){mic.release();mic=null;}
         if(codec!=null){codec.release();codec=null;}
         if(wav!=null){

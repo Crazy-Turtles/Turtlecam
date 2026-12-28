@@ -28,14 +28,16 @@ public final class Capture extends NativeActivity {
     private ParcelFileDescriptor rawFd;
     private Uri rawUri;
     private final HandlerThread worker = new HandlerThread("Capture",android.os.Process.THREAD_PRIORITY_DISPLAY);
-    private Handler queue;
+    private Handler queue,relay;
+    private final HandlerThread relayWorker=new HandlerThread("PreviewRelay",android.os.Process.THREAD_PRIORITY_DISPLAY);
+    private final Object relayLock=new Object();
     private GpuPreview preview;
     private final Runnable previewStats=new Runnable(){
         public void run(){
-            int saved=writer!=null?writer.savedFrames():encoder!=null?encoder.muxedFrames():rawCount;
+            long saved=recorder!=null?recorder.frames():writer!=null?writer.savedFrames():encoder!=null?encoder.muxedFrames():rawCount;
             Log.i("TurtleCam","Preview/s camera="+preview.cameraFrames.getAndSet(0)
                 +" uploads="+preview.monitorUploads.getAndSet(0)+" savedTotal="+saved
-                +" draws="+preview.renderedFrames.getAndSet(0)+" screenOff="+backgroundTake);
+                +" draws="+preview.renderedFrames.getAndSet(0)+" background="+backgroundTake+" visible="+(foreground && hasSurface));
             queue.postDelayed(this,1000);
         }
     };
@@ -46,11 +48,45 @@ public final class Capture extends NativeActivity {
         preview.monitorUploads.set(0);
         queue.postDelayed(previewStats,1000);
     }
-    private android.graphics.SurfaceTexture input;
+    private volatile android.graphics.SurfaceTexture input;
     private volatile boolean foreground,hasSurface;
     private boolean prompted;
     private volatile boolean backgroundTake;
-    private ImageReader offscreen;
+    private volatile ImageReader offscreen;
+    private android.media.ImageWriter viewfinder;
+    private int outstanding;
+    private long retryViewfinderAt;
+    private void detachViewfinder(){
+        if(viewfinder!=null){viewfinder.close();viewfinder=null;}
+        outstanding=0;
+        retryViewfinderAt=0;
+    }
+    private void previewFrame(ImageReader source){
+        synchronized(relayLock){forwardLatest(source);}
+    }
+    private void forwardLatest(ImageReader source){
+        if(source!=offscreen)return;
+        try(Image frame=source.acquireLatestImage()){
+            if(frame==null || !foreground || !hasSurface || surface==null)return;
+            // Direct Log already supplies the graded preview. Keep the ISP
+            // stream drained, forwarding it only for startup and fallback.
+            if(preview.hasLiveMonitor() || SystemClock.elapsedRealtime()<retryViewfinderAt)return;
+            if(viewfinder==null){
+                viewfinder=android.media.ImageWriter.newInstance(surface,3,ImageFormat.PRIVATE);
+                viewfinder.setOnImageReleasedListener(w->{
+                    synchronized(relayLock){if(w==viewfinder && outstanding>0)outstanding--;}
+                },relay);
+            }
+            // SurfaceTexture holds its current frame. Leave room for one more.
+            if(outstanding>=2)return;
+            viewfinder.queueInputImage(frame);
+            outstanding++;
+        }catch(RuntimeException e){
+            Log.w("TurtleCam","Preview relay unavailable, retrying",e);
+            detachViewfinder();
+            retryViewfinderAt=SystemClock.elapsedRealtime()+1000;
+        }
+    }
     private volatile boolean backgroundEnabled;
     private void explainBackground(){
         if(!foreground || isDestroyed())return;
@@ -71,26 +107,26 @@ public final class Capture extends NativeActivity {
         if(!foreground || !granted(Manifest.permission.POST_NOTIFICATIONS) ||
             !getSystemService(android.app.NotificationManager.class).areNotificationsEnabled())
             throw new IOException("Enable notifications for background Stop");
-        android.hardware.camera2.params.StreamConfigurationMap map=characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-        Size[] choices=map.getOutputSizes(ImageFormat.YUV_420_888);
-        Size selected=Arrays.stream(choices).filter(v->v.getWidth()<=1280 && v.getHeight()<=720).min(Comparator.comparingLong(v->Math.abs((long)v.getWidth()*v.getHeight()-640*480))).orElseThrow(()->new IOException("No offscreen preview stream"));
-        offscreen=ImageReader.newInstance(selected.getWidth(),selected.getHeight(),ImageFormat.YUV_420_888,3);
-        offscreen.setOnImageAvailableListener(r->{try(Image image=r.acquireLatestImage()){}catch(Exception ignored){}},queue);
-        preview.resetMonitor(true);
+        // A persistent camera target survives destruction of the window. Forward
+        // only the newest frame to the current viewfinder while it is visible.
+        offscreen=ImageReader.newInstance(size.getWidth(),size.getHeight(),ImageFormat.PRIVATE,4,
+            android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
+        offscreen.setOnImageAvailableListener(this::previewFrame,relay);
         backgroundTake=true;
         CaptureService.arm(this,controls.get(14)==1 && granted(Manifest.permission.RECORD_AUDIO));
-        runOnUiThread(()->getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
-        Log.i("TurtleCam","Offscreen RAW output "+selected);
+        Log.i("TurtleCam","Background recording with live preview "+size);
     }
     void backgroundFailure(Exception cause){
         queue.post(()->{if(backgroundTake)fail(new IOException("Background service unavailable",cause));});
     }
     private void disarmBackground(){
-        if(preview!=null)preview.resetMonitor(false);
-        if(offscreen!=null){offscreen.close();offscreen=null;}
+        if(preview!=null)preview.resetMonitor();
+        synchronized(relayLock){
+            detachViewfinder();
+            if(offscreen!=null){offscreen.close();offscreen=null;}
+        }
         if(backgroundTake){
             backgroundTake=false;
-            runOnUiThread(()->getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             CaptureService.disarm(this);
         }
     }
@@ -225,18 +261,18 @@ public final class Capture extends NativeActivity {
     private volatile int freeMinutes,level;
     private volatile String warning="";
     private long nextStorage;
-    void streamPreview(java.io.OutputStream out)throws Exception{if(foreground && hasSurface)preview.stream(out);}
+    void streamPreview(java.io.OutputStream out,boolean low)throws Exception{if(foreground && hasSurface)preview.stream(out,low);}
     private volatile int uiCheck;
     private volatile boolean checkNextLog;
     synchronized boolean checkPanel(int target){
-        if(!isDebuggableBuild() || !foreground || target<0 || target>21)return false;
+        if(!isDebuggableBuild() || !foreground || target<0 || target>22)return false;
         if(target==20){checkNextLog=true;return true;}
         int phase=status&255;
         if(target!=19 && phase!=1 && phase!=5)return false;
         uiCheck=((uiCheck/100+1)*100)+target;return true;
     }
     public String snapshot(){
-        String warning=backgroundTake?SCREEN_MESSAGE:this.warning;
+        String warning=this.warning;
         if(warning.isEmpty() && (status&255)==8)warning=bayerGraph+" "+heatLabel;
         return status+";"+iso+";"+shutterUs+";"+manualIso+";"+manualUs+";"+lowIso+";"+highIso+";"+lowUs+";"+highUs+";"+(rawSize==null?-1:rawCount)+";"+burstLength+";"+rawResult+";"+freeMinutes+";"+level+";"+warning+";"+rawSeconds+";"+remainingSeconds+";"+rawDropped+";"+focusState+";"+measuredRate+";-4,"+measuredFps+","+preview.clipPermille+","+(preview.sensorClip()?1:0)+","+(heldIso>0 || fallbackLock?1:0)+";-6,"+(controls.convert25?1:0)+";-5,"+uiCheck+";"+menu;
     }
@@ -393,6 +429,13 @@ public final class Capture extends NativeActivity {
         }
         if(key==35 && index==controls.choices.get(35).indexOf(0) && phase!=3){runOnUiThread(this::reserveDialog);return;}
         if(key==63 && index==1 && (phase==1 || phase==5)){showTakes();return;}
+        if(key==63 && index==3 && device!=null){
+            String message="Camera "+device.getId()+(physicalLens==null?"":" / "+physicalLens)+" · "+controls.get(11)+" fps"+(controls.convert25?" (converted)":"")+
+                "\nLast preflight for these settings\n"+controls.prefs.getString("pilot."+routeKey(),"No measurement");
+            runOnUiThread(()->new android.app.AlertDialog.Builder(this).setTitle("Capture profile").setMessage(message).setPositiveButton("OK",null).show());
+            return;
+        }
+        if(key==63 && index==4){warning="Queued joins: "+JoinService.retry(this);publish(phase);return;}
         if(key==63 && index==2 && (phase==1 || phase==5)){runOnUiThread(this::presets);return;}
         if(key==62 && index==1 && (phase==1 || phase==5)){
             if(controls.get(36)==0){
@@ -543,8 +586,8 @@ public final class Capture extends NativeActivity {
             if(committed>0)lastTimestamp=committed;
         }
     }
-    private RawEncoder encoder;
-    private SyncAudio audio;
+    private volatile RawEncoder encoder;
+    private volatile SyncAudio audio;
     private Uri wavUri;
     private void closeAudio(){
         if(audio==null)return;
@@ -572,9 +615,15 @@ public final class Capture extends NativeActivity {
         report.finish(false);report=null;
     }
     private int benchMode,encoderMode;
-    private static final String SCREEN_MESSAGE="Background capture · press Power to turn off display or Home to leave";
     private int peakQueue;
-    private String benchKey(){return "bench."+device.getId()+"."+encoderMode+"."+takeFps+"."+controls.get(45)+"."+controls.get(13)+"."+controls.get(49)+"."+controls.get(61)+"."+controls.get(71)+"."+controls.get(14);}
+    private final CaptureTrace trace=new CaptureTrace();
+    private String routeKey(){
+        StringBuilder key=new StringBuilder("v2.").append(android.os.Build.FINGERPRINT).append('.').append(device.getId()).append('.').append(physicalLens).append('.').append(controls.mode()).append('.').append(controls.get(73));
+        for(int k:new int[]{10,11,12,13,14,25,26,39,43,44,45,46,49,50,53,54,55,56,57,58,59,60,61,66,70,71})
+            key.append('.').append(controls.get(k));
+        return key.toString();
+    }
+    private String benchKey(){return "bench."+routeKey()+"."+encoderMode+"."+takeFps+"."+controls.get(45)+"."+controls.get(13)+"."+controls.get(49)+"."+controls.get(61)+"."+controls.get(71)+"."+controls.get(14);}
     private boolean userBenchmark;
     private int benchSeconds;
     private int benchFps=24;
@@ -738,7 +787,7 @@ public final class Capture extends NativeActivity {
     private int generation;
     private CameraDevice device;
     private CameraCaptureSession session;
-    private SurfaceVideo recorder;
+    private volatile SurfaceVideo recorder;
     private ParcelFileDescriptor fd;
     private Uri pending;
 
@@ -753,6 +802,21 @@ public final class Capture extends NativeActivity {
     private static final long VIDEO_SEGMENT_BYTES=2L*1024*1024*1024;
     private Size size;
     private int rotation;
+    private final android.hardware.display.DisplayManager.DisplayListener displayListener=new android.hardware.display.DisplayManager.DisplayListener(){
+        public void onDisplayAdded(int id){}
+        public void onDisplayRemoved(int id){}
+        public void onDisplayChanged(int id){
+            Display display=getDisplay();
+            if(display==null || display.getDisplayId()!=id || characteristics==null)return;
+            boolean front=Objects.equals(characteristics.get(CameraCharacteristics.LENS_FACING),CameraCharacteristics.LENS_FACING_FRONT);
+            int angle=display.getRotation()*90;
+            int next=(characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION)+(front?angle:-angle)+360)%360;
+            if(next==rotation)return;
+            rotation=next;
+            preview.degrees=(rotation+extraRotation())%360;
+            resizePreview();
+        }
+    };
     private boolean recording;
     private boolean probed;
     private CaptureRequest.Builder active;
@@ -791,6 +855,7 @@ public final class Capture extends NativeActivity {
     private void signalStop(){
         if(!signalArmed)return;
         signalArmed=false;
+        if(controls.get(75)==0)return;
         String id=signalCamera;
         // Never put a flash request into an encoder or RAW session.
         try{
@@ -840,7 +905,7 @@ public final class Capture extends NativeActivity {
     }
     private boolean granted(String permission) { return checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED; }
     public int exchange(int command) {
-        if(command>=1000 && command<7500)queue.post(()->option(command/100,command%100));
+        if(command>=1000 && command<7600)queue.post(()->option(command/100,command%100));
         switch(command){
             case 10:queue.post(()->{if(recording)toggleFocusLock();else option(69,controls.get(69)==1?0:1);});break;
             case 7:runOnUiThread(()->{WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=0f;getWindow().setAttributes(p);});break;
@@ -874,6 +939,13 @@ public final class Capture extends NativeActivity {
             case -10:return granted(Manifest.permission.RECORD_AUDIO)?1:0;
             case -11:return rawSize==null?-1:rawCount;
             case -12:return inverted?1:0;
+            case -16:{
+                if(!foreground)return 0;
+                SyncAudio a=audio;
+                RawEncoder e=encoder;
+                SurfaceVideo v=recorder;
+                return a!=null?a.meter():e!=null?e.meter():v!=null?v.meter():0;
+            }
             case -15:return preview==null?0:preview.monitor;
             case 6:preview.monitor=(preview.monitor+1)%3;preview.requestRender();break;
             case -13:return rawResult;
@@ -920,6 +992,7 @@ public final class Capture extends NativeActivity {
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
         worker.start();
+        relayWorker.start();relay=new Handler(relayWorker.getLooper());
         if(Build.VERSION.SDK_INT>=33 && !granted(Manifest.permission.POST_NOTIFICATIONS) && granted(Manifest.permission.CAMERA))
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},21);
         controls=new Controls(getSharedPreferences("camera",MODE_PRIVATE));
@@ -938,16 +1011,30 @@ public final class Capture extends NativeActivity {
         catch(java.io.IOException e){if(controls.prefs.getInt("c43",0)==2)controls.prefs.edit().remove("c43").apply();}
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-1);
         addContentView(preview,lp);
+        getSystemService(android.hardware.display.DisplayManager.class).registerDisplayListener(displayListener,queue);
         getWindow().getDecorView().addOnLayoutChangeListener((v,l,t,r,bottom,ol,ot,or,ob)->{
             if(r-l!=or-ol || bottom-t!=ob-ot)queue.post(this::resizePreview);
         });
     }
     void gpuReady(android.graphics.SurfaceTexture next){
-        if(!foreground){if(next!=null)next.release();return;}
-        hasSurface=next!=null;
+        if(!foreground){if(next!=null && next!=input)next.release();return;}
+        if(!backgroundTake)hasSurface=next!=null;
         queue.post(()->{
-            if(backgroundTake){if(surface!=null)surface.release();if(input!=null && input!=next)input.release();input=next;surface=next==null?null:new Surface(next);return;}
-            releaseInput();
+            if(backgroundTake){
+                synchronized(relayLock){
+                if(next!=null && next==input && surface!=null && surface.isValid()){hasSurface=foreground;return;}
+                detachViewfinder();
+                if(surface!=null)surface.release();
+                if(input!=null && input!=next)input.release();
+                input=next;
+                if(next!=null)next.setDefaultBufferSize(size.getWidth(),size.getHeight());
+                surface=next==null?null:new Surface(next);
+                hasSurface=foreground && next!=null;
+                }
+                return;
+            }
+            hasSurface=foreground && next!=null;
+            if(input!=next)releaseInput();
             input=next;
             if(next==null)publish(6);
         });
@@ -958,8 +1045,8 @@ public final class Capture extends NativeActivity {
         if(input!=null){input.release();input=null;}
     }
     @Override public void onResume(){super.onResume();foreground=true;preview.onResume();}
-    @Override public void onPause(){WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=-1f;getWindow().setAttributes(p);foreground=false;hasSurface=false;preview.onPause();queue.post(()->{if(!backgroundTake)releaseInput();else Log.i("TurtleCam","Display paused during foreground RAW take");});super.onPause();}
-    @Override public void onDestroy(){watchdog.removeCallbacksAndMessages(null);if(remoteLink!=null)remoteLink.close();queue.post(this::closeCamera);worker.quitSafely();super.onDestroy();}
+    @Override public void onPause(){WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=-1f;getWindow().setAttributes(p);foreground=false;hasSurface=false;preview.setPreserveEGLContextOnPause(backgroundTake);preview.onPause();queue.post(()->{if(!backgroundTake)releaseInput();});super.onPause();}
+    @Override public void onDestroy(){getSystemService(android.hardware.display.DisplayManager.class).unregisterDisplayListener(displayListener);watchdog.removeCallbacksAndMessages(null);if(remoteLink!=null)remoteLink.close();queue.post(this::closeCamera);worker.quitSafely();relayWorker.quitSafely();super.onDestroy();}
     @Override public void onRequestPermissionsResult(int code,String[] p,int[] r){
         super.onRequestPermissionsResult(code,p,r);
         if(code==21 && backgroundEnabled && granted(Manifest.permission.POST_NOTIFICATIONS))explainBackground();
@@ -1058,7 +1145,7 @@ public final class Capture extends NativeActivity {
                     }
                 }
             }
-            controls.add(63,0,1,2);
+            controls.add(63,0,1,2,3,4);
             controls.add(62,0,1);
             controls.add(38,java.util.stream.IntStream.range(0,cameraCount).toArray());
             controls.values.put(38,cameraIndex);
@@ -1066,6 +1153,7 @@ public final class Capture extends NativeActivity {
             controls.add(50,remoteLink==null?new int[]{0,2}:new int[]{0,1,2});
             controls.add(51,0,1,2,3,4,5);
             controls.add(52,0,1);
+            controls.add(75,1,0);
             controls.add(66,1,2,0);
             controls.add(35,1024,256,512,2048,4096,8192,0);
             if(!controls.choices.containsKey(54))controls.add(54,2,0,1);
@@ -1134,10 +1222,20 @@ public final class Capture extends NativeActivity {
     private long settledNs;
     private volatile int heldIso;
     private long heldNs;
+    private int exposureChecks;
     private volatile boolean fallbackLock;
     private boolean waitingForAe;
     private long aeDeadline;
     private void measureFrame(TotalCaptureResult result){
+        if(heldIso>0 && exposureChecks<5 && result.getRequest().get(CaptureRequest.SENSOR_SENSITIVITY)!=null){
+            Integer actual=result.get(CaptureResult.SENSOR_SENSITIVITY);
+            Long ns=result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+            if(actual!=null && ns!=null){
+                exposureChecks++;
+                if(actual!=heldIso || Math.abs(ns-heldNs)>heldNs/100)
+                    Log.w("TurtleCam","Exposure mismatch frame="+result.getFrameNumber()+" requested="+heldIso+"/"+heldNs+" actual="+actual+"/"+ns);
+            }
+        }
         Long ts=result.get(CaptureResult.SENSOR_TIMESTAMP);
         if(ts!=null){
             if(ts<=fpsStart || fpsStart==0){fpsStart=ts;fpsFrames=0;}
@@ -1177,6 +1275,7 @@ public final class Capture extends NativeActivity {
         }
         waitingForAe=false;
         fallbackLock=lowIso==0;
+        exposureChecks=0;
         heldIso=manualIso==0?settledIso:manualIso;
         if(!fallbackLock)heldIso=Math.max(lowIso,Math.min(highIso,heldIso));
         heldNs=manualIso==0?settledNs:manualUs*1000L;
@@ -1270,7 +1369,7 @@ public final class Capture extends NativeActivity {
                     session=s;
                     try{
                         active=request;
-                        if(take)recorder.start();
+                        if(take){recorder.start();beginStats();}
                         repeat();
                         if(take){
                             videoStartMs=SystemClock.elapsedRealtime();closedBytes=0;recording=true;if(!videoPilot)armSignal();queue.post(drainVideo);if(videoPilot)queue.postDelayed(completePilot,10000);if(!videoPilot && controls.get(42)==1)motion.start(Capture.this,takeStem);publish(3);
@@ -1325,7 +1424,7 @@ public final class Capture extends NativeActivity {
         }
     };
     private void startTake(){
-        preview.resetMonitor(false);
+        preview.resetMonitor();
         if(getSystemService(PowerManager.class).getCurrentThermalStatus()>=PowerManager.THERMAL_STATUS_SEVERE){
             warning="Cool down before recording";publish(1);return;
         }
@@ -1376,8 +1475,9 @@ public final class Capture extends NativeActivity {
         });
     }
     private void finishTake(boolean restart){
+        queue.removeCallbacks(previewStats);
         stopRequested=false;
-        preview.resetMonitor(false);
+        preview.resetMonitor();
         motion.stop();
         queue.removeCallbacks(sample);
         intervalTarget=null;
@@ -1404,7 +1504,7 @@ public final class Capture extends NativeActivity {
             if(videoPilot){
                 long elapsed=Math.max(1,SystemClock.elapsedRealtime()-videoStartMs);
                 warning=ordinaryCount+" frames / "+elapsed+" ms · "+(closedBytes+Math.max(0,fd.getStatSize()))*8/elapsed/1000+" Mb/s";
-                controls.prefs.edit().putString("pilot."+controls.get(12)+"."+controls.get(10)+"."+controls.get(11)+"."+controls.get(13)+"."+controls.get(66),warning).apply();
+                controls.prefs.edit().putString("pilot."+routeKey(),warning).apply();
                 videoPilot=false;
             }
             fd.close();fd=null;
@@ -1423,6 +1523,8 @@ public final class Capture extends NativeActivity {
             else if(restart)releaseInput();
         }catch(Exception e){fail(e);}
     }
+    private java.nio.ByteBuffer readings;
+    private static native boolean meterBayer(java.nio.ByteBuffer src,java.nio.ByteBuffer dst,int w,int h,int pitch,boolean packed,int phase,int white,int a,int b,int c,int d);
     private void sampleBayer(Image image,boolean packed){
         Integer white=characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
         Integer phase=characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT);
@@ -1433,36 +1535,18 @@ public final class Capture extends NativeActivity {
         int[] bins=new int[16],hits=new int[3];
         int mw=(image.getWidth()+28)/32,mh=(image.getHeight()+30)/32;
         boolean mask=encoder==null && preview.clipping;
-        java.nio.ByteBuffer flags=mask?java.nio.ByteBuffer.allocate(mw*mh*4):null;
+        int length=80+(mask?mw*mh*4:0);
+        if(readings==null || readings.capacity()!=length)readings=java.nio.ByteBuffer.allocateDirect(length).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         int clippedCount=0;
         int[] black=new int[4];
         android.hardware.camera2.params.BlackLevelPattern pedestal=characteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
         if(pedestal!=null)pedestal.copyTo(black,0);
-        int count=0;
-        for(int y=0;y+1<image.getHeight();y+=32){
-            for(int x=0;x+3<image.getWidth();x+=32){
-                boolean clipped=false;
-                for(int i=0;i<4;i++){
-                    int row=(y+(i>>1))*pitch;
-                    int pos=row+(packed?x/4*5:x*2);
-                    int value=packed?(data.get(pos+(i&1))&255)*4+((data.get(pos+4)>>(2*(i&1)))&3):
-                        (data.getShort(pos+2*(i&1))&65535);
-                    int limit=packed?1023:white;
-                    bins[Math.min(15,16*value/limit)]++;
-                    float floor=packed?black[i]*1023f/white:black[i];
-                    if(value>=floor+.98f*(limit-floor)){
-                        int channel=phase^i;
-                        hits[channel==0?0:channel==3?2:1]++;
-                        clipped=true;
-                    }
-                }
-                if(clipped)clippedCount++;
-                if(mask)flags.putInt(clipped?255:0);
-                count++;
-            }
-        }
-        if(count==0)return;
-        if(mask)preview.rawMask(flags.flip(),mw,mh,Math.round(1000f*clippedCount/count));
+        if(!meterBayer(data,readings,image.getWidth(),image.getHeight(),pitch,packed,phase,white,black[0],black[1],black[2],black[3]))return;
+        readings.clear();
+        readings.asIntBuffer().get(bins).get(hits);
+        clippedCount=readings.getInt(76);
+        int count=mw*mh;
+        if(mask)preview.rawMask(readings.position(80).slice(),mw,mh,Math.round(1000f*clippedCount/count));
         StringBuilder graph=new StringBuilder("RAW ");
         int peak=Arrays.stream(bins).max().orElse(1);
         for(int bin:bins)graph.append("▁▂▃▄▅▆▇█".charAt(7*bin/peak));
@@ -1521,11 +1605,12 @@ public final class Capture extends NativeActivity {
             warning="Cool down before recording";
             userBenchmark=false;benchSeconds=benchMode=0;return;
         }
+        trace.reset(requestedRate,convert25);
         peakQueue=0;
         bayerGraph="";
         burstLength=continuous?0:controls.mode()==Profile.PHOTO?1:(int)Math.min(controls.get(31),268435456L/(rawSize.getWidth()*2L*rawSize.getHeight()+24));
         if(!lockForTake(true))return;
-        preview.resetMonitor(false);
+        preview.resetMonitor();
         beginStats();
         logJoin=null;
         publish(8);
@@ -1583,7 +1668,8 @@ public final class Capture extends NativeActivity {
             try{report.open(stem,characteristics,(rotation+extraRotation())%360);}catch(Exception e){discardReport(e);}
             }
             if(encode){
-                encoder=new RawEncoder();
+                encoder=new RawEncoder(controls.get(52)==1);
+                encoder.trace=trace;
                 encoder.recover=controls.get(59)==1;encoder.sharpness=controls.get(60);
                 encoder.allowShared=benchSeconds==0;
                 encoder.directHeight=directHeight;
@@ -1609,7 +1695,7 @@ public final class Capture extends NativeActivity {
                         return rawFd.getFileDescriptor();
                     };
                 }
-                if(controls.get(52)==0)encoder.monitor(preview);
+                encoder.monitor(preview);
                 if(directHeight==0 && benchSeconds>0 && !userBenchmark && (!qualification || benchMode==3 && benchSeconds==10)){if(benchMode==3)Lut.checkInterpolation();encoder.checkNeutralRamp();}
                 else if(bakeLook){encoder.bake(selectedLut,controls.get(55)*.01f);preview.baked=true;}
             }
@@ -1651,6 +1737,7 @@ public final class Capture extends NativeActivity {
                     pendingRawImage=null;
                     if(image==null)return;
                     long ts=image.getTimestamp();
+                    trace.image(ts);
                     if(stopBoundary>0 && ts>stopBoundary){image.close();return;}
                     if(continuous && !encode && !remoteRaw && controls.get(34)>0 && benchSeconds==0){
                         if(nextRemoteSample!=0 && ts<nextRemoteSample){image.close();continue;}
@@ -1667,7 +1754,7 @@ public final class Capture extends NativeActivity {
                     long mediaTs=ts;
                     if(convert25 && rawCount>0){
                         mediaTs=Profile.slot25(firstTimestamp,ts);
-                        if(mediaTs<=Profile.slot25(firstTimestamp,lastTimestamp)){image.close();continue;}
+                        if(mediaTs<=Profile.slot25(firstTimestamp,lastTimestamp)){trace.converted++;image.close();continue;}
                     }
                     Image.Plane plane=image.getPlanes()[0];
                     boolean sample=rawCount%Math.max(1,takeFps/4)==0;
@@ -1676,7 +1763,7 @@ public final class Capture extends NativeActivity {
                         rawMetadata.headMap(ts,false).clear();
                         TotalCaptureResult matched=rawMetadata.remove(ts);
                         if(matched==null){
-                            if(!rawMetadata.isEmpty() && rawMetadata.lastKey()>ts){
+                            if(!rawMetadata.isEmpty() && rawMetadata.lastKey()>ts){trace.missing++;
                                 image.close();
                                 rawDropped++;
                                 lostSinceFrame++;
@@ -1688,7 +1775,7 @@ public final class Capture extends NativeActivity {
                         }
                         try{
                             if(sample)sampleBayer(image,false);
-                            if(!encoder.submit(image,matched,mediaTs)){
+                            if(!encoder.submit(image,matched,mediaTs)){trace.rejected++;
                                 image.close();rawDropped++;lostSinceFrame++;
                                 warning="Recording · "+rawDropped+" missed frames";
                                 if(controls.get(37)==0){warning="Stopped · GPU queue full";saveRaw();return;}
@@ -1782,6 +1869,9 @@ public final class Capture extends NativeActivity {
                     try{
                         applyExposure(request);
                         if(controls.choices.containsKey(22))request.set(CaptureRequest.CONTROL_ZOOM_RATIO,1f);
+                        int[] ois=characteristics.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES);
+                        if(ois!=null && Arrays.stream(ois).anyMatch(mode->mode==1))
+                            request.set(CaptureRequest.STATISTICS_OIS_DATA_MODE,1);
                         int[] maps=characteristics.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES);
                         if(maps!=null && Arrays.stream(maps).anyMatch(mode->mode==1))
                             request.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,1);
@@ -1793,6 +1883,7 @@ public final class Capture extends NativeActivity {
                             @Override public void onCaptureCompleted(CameraCaptureSession cs,CaptureRequest req,TotalCaptureResult result){
                                 if(reader!=source)return;
                                 TotalCaptureResult frameResult=physicalLens==null?result:result.getPhysicalCameraTotalResults().getOrDefault(physicalLens,result);
+                                trace.result(frameResult);
                                 measureFrame(frameResult);
                                 if(report!=null)report.result(frameResult);
                                 if(reader==source && encode){
@@ -1897,6 +1988,7 @@ public final class Capture extends NativeActivity {
             int expected=rawCount;
             new Thread(()->RawCheck.decode(null,expected,getApplicationContext(),checkUri),"LogCheck").start();
         }
+        trace.finish();
         Log.i("TurtleCam","RAW "+rawSize+" half="+halfRaw+" quarter="+quarterRaw+" frames="+rawCount+" elapsedNs="+(lastTimestamp-firstTimestamp)+" maxGapNs="+maxGap+" wallMs="+(SystemClock.elapsedRealtime()-rawStart));
         if(qualification){
             Log.i("TurtleCam","Qualification drops="+rawDropped+" peak="+peakQueue+" warning="+warning);
@@ -1904,7 +1996,7 @@ public final class Capture extends NativeActivity {
         if(userBenchmark){
             long duration=Math.max(1,SystemClock.elapsedRealtime()-rawStart);
             warning=rawCount+" frames / "+duration+" ms · "+rawDropped+" dropped · peak "+peakQueue;
-            controls.prefs.edit().putString(benchKey(),warning).apply();
+            controls.prefs.edit().putString(benchKey(),warning).putString("pilot."+routeKey(),warning).apply();
             userBenchmark=false;
         }else if(benchMode>=2){
             int count=rawCount;
@@ -1972,7 +2064,7 @@ public final class Capture extends NativeActivity {
         rawPump=null;
         stopBoundary=0;awaitingTail=false;
         queue.removeCallbacks(previewStats);
-        if(preview!=null)preview.resetMonitor(false);
+        if(preview!=null)preview.resetMonitor();
         flushWriter();
         if(remoteSink!=null){remoteSink.close();remoteSink=null;}
         closeAudio();

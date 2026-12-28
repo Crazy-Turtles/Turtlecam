@@ -39,7 +39,7 @@ final class ClipDng {
         if(quoted || fields.size()<18)throw new IOException("Malformed report");
         return fields;
     }
-    private final ByteBuffer header=ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN);
+    private ByteBuffer header=ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN);
     private int count,external,strip;
     private void tag(int id,int kind,int... values){
         int size=kind<=2?1:kind==3?2:4;
@@ -65,7 +65,12 @@ final class ClipDng {
         }
         tag(id,kind,parts);
     }
-    private ByteBuffer directory(int w,int h,List<String> meta,long delta)throws IOException{
+    private ByteBuffer directory(int w,int h,List<String> meta,long delta,boolean packed)throws IOException{
+        byte[] shading=meta.size()>30 && !meta.get(30).isEmpty()?android.util.Base64.decode(meta.get(30),0):null;
+        if(shading!=null){
+            if(shading.length<8 || shading.length>4194312)throw new IOException("Invalid shading length");
+            if(header.capacity()<shading.length+4096)header=ByteBuffer.allocate(shading.length+4096).order(ByteOrder.LITTLE_ENDIAN);
+        }
         count=0;external=512;
         Arrays.fill(header.array(),(byte)0);
         header.clear();
@@ -76,6 +81,22 @@ final class ClipDng {
         double green=(Double.parseDouble(meta.get(7))+Double.parseDouble(meta.get(8)))*.5;
         int illuminant=Integer.parseInt(meta.get(16));
         int white=Integer.parseInt(meta.get(12));
+        double[] black=numbers(meta.get(11),4);
+        if(meta.size()>23){
+            try{
+                int dynamic=Integer.parseInt(meta.get(23));
+                double[] levels=numbers(meta.get(22),4);
+                if(dynamic>0 && dynamic<=65535 && Arrays.stream(levels).allMatch(v->v>=0 && v<dynamic)){
+                    white=dynamic;black=levels;
+                }
+            }catch(IOException|NumberFormatException ignored){}
+        }
+        if(white>65535)throw new IOException("Invalid white");
+        for(int i=0;i<4;i++){
+            if(black[i]<0 || black[i]>=white)throw new IOException("Invalid black");
+            if(packed && white>1023)black[i]*=1023.0/white;
+        }
+        if(packed)white=Math.min(white,1023);
         if(phase<0 || phase>3 || white<=0 || green<=0)throw new IOException("Unsupported calibration");
         tag(254,4,0);
         tag(256,4,w);tag(257,4,h);tag(258,3,16);
@@ -90,12 +111,33 @@ final class ClipDng {
         tag(50706,1,1,4,0,0);tag(50707,1,1,1,0,0);
         tag(50708,2,84,117,114,116,108,101,67,97,109,0);
         tag(50713,3,2,2);
-        ratios(50714,5,numbers(meta.get(11),4));
+        ratios(50714,5,black);
         tag(50717,4,white);
         tag(50719,4,0,0);tag(50720,4,w,h);
         ratios(50721,10,numbers(meta.get(13),9));
         ratios(50728,5,green/Double.parseDouble(meta.get(6)),1,green/Double.parseDouble(meta.get(9)));
         tag(50778,3,illuminant);
+        if(shading!=null){
+            ByteBuffer src=ByteBuffer.wrap(shading);
+            int rows=src.getInt(),cols=src.getInt(),height=Integer.parseInt(meta.get(29)),top=Integer.parseInt(meta.get(28));
+            if(rows<2 || cols<2 || rows>512 || cols>512 || shading.length!=8+16*rows*cols ||
+                top<0 || top%2!=0 || height<=2L*top)throw new IOException("Invalid gain map");
+            int span=height-2*top;
+            ByteBuffer map=ByteBuffer.allocate(4+4*(92+4*rows*cols)).putInt(4);
+            for(int i=0;i<4;i++){
+                map.putInt(9).putInt(0x01030000).putInt(1).putInt(76+4*rows*cols);
+                for(int v:new int[]{i/2,i%2,h,w,0,1,2,2,rows,cols})map.putInt(v);
+                map.putDouble((double)height/span/(rows-1)).putDouble(1.0/(cols-1)).putDouble(-(double)top/span).putDouble(0).putInt(1);
+                for(int j=0;j<rows*cols;j++){
+                    float gain=src.getFloat(8+16*j+4*(phase^i));
+                    if(!Float.isFinite(gain)||gain<=0)throw new IOException("Invalid shading gain");
+                    map.putFloat(gain);
+                }
+            }
+            header.position(10+count++*12);
+            header.putShort((short)51009).putShort((short)7).putInt(map.capacity()).putInt(external);
+            header.position(external);header.put(map.array());external=header.position();
+        }
         if(delta>0)ratios(51044,10,1e9/delta);
         header.putShort(8,(short)count);
         header.putInt(strip,external);
@@ -123,8 +165,8 @@ final class ClipDng {
                 if(ts<=previous)throw new IOException("Invalid frame or CRC at "+index);
                 List<String> row=columns(rows.readLine());
                 if(Long.parseLong(row.get(1))!=ts)throw new IOException("Timestamp mismatch at "+index);
-                ByteBuffer tags=dng.directory(w,h,row,previous==0?0:ts-previous);
-                if(Environment.getExternalStorageDirectory().getUsableSpace()<reserve+pixels.capacity()+65536L)
+                ByteBuffer tags=dng.directory(w,h,row,previous==0?0:ts-previous,info.getInt(0)!=0x31305254);
+                if(Environment.getExternalStorageDirectory().getUsableSpace()<reserve+pixels.capacity()+tags.remaining()+65536L)
                     throw new IOException("Reserve reached at "+index);
                 ContentValues entry=new ContentValues();
                 entry.put(MediaStore.Downloads.DISPLAY_NAME,String.format(Locale.ROOT,"frame_%07d.dng",index));

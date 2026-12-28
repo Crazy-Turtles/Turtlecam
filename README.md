@@ -10,7 +10,7 @@ Read [PLAN.md](PLAN.md) for milestones and [STATUS.md](STATUS.md) for evidence. 
 
 ## Direct Log release path
 
-Camera2 matches the Bayer image to its capture result. A bounded two-job queue hands image ownership to RawGPU. RawMux drains HEVC, pumps timestamped audio and writes segments independently. The GPU packs P010, then draws into an ImageWriter hardware buffer imported through an EGL image. A native fence signals completion. The encoder receives this allocation without a full-frame CPU readback or copy. RAW sensor uploads, downscaled preview transfers and the fallback byte-buffer path still use CPU-accessible memory.
+Camera2 matches the Bayer image to its capture result. A bounded queue (two jobs normally, four with background recording enabled) hands image ownership to RawGPU. RawMux drains HEVC, pumps timestamped audio and writes segments independently. The GPU packs P010, then draws into an ImageWriter hardware buffer imported through an EGL image. A native fence signals completion. The encoder receives this allocation without a full-frame CPU readback or copy. RAW sensor uploads, downscaled preview transfers and the fallback byte-buffer path still use CPU-accessible memory.
 
 The first use of a new output configuration in a process runs a disposable Main10 encode and decode check. The app checks four YUV patches and the requested HDR transfer. It uses the original P010 byte-buffer input if sharing fails this check. Active takes never change their encoder path. Debug chart tests use byte-buffer input. See [release measurements](UI_RESULTS.md#release-hardware-buffer-tests).
 
@@ -104,6 +104,18 @@ Video and Direct Log still finalize recovery parts during capture. After a succe
 
 Keep an extra take-sized amount of space available above the storage reserve. A 30-minute take at 150 Mb/s needs roughly 34 GB for capture plus another 34 GB temporarily for joining. Leave the parts in place until the saving notification finishes. If space or verification fails, keep the parts. A process kill can leave an unfinished last part.
 
-Enable **Preview → Background recording** before recording. Allow notifications and consider unrestricted battery use in Android app settings. Start recording with TurtleCam visible. The preview turns off for this take. Once the recording notification appears, use Home to change apps or the power button to turn the panel fully off. Stop via the notification. The setting resets on app launch. Force-stop, permission revocation and OEM task killers can interrupt capture. A stop pulse requires the app to still be running and access to the flash or visible screen.
+Enable **General Settings → Recording → Background recording** before recording. Allow notifications and consider unrestricted battery use in Android app settings. Start recording with TurtleCam visible. The viewfinder stays live while TurtleCam is visible and resumes when you return. Once the recording notification appears, use Home to change apps or the power button to turn the panel fully off. Stop via the notification. The setting resets on app launch. Force-stop, permission revocation and OEM task killers can interrupt capture. Flash when recording stops is a separate switch in the same section. It defaults on and remembers your choice. A stop pulse requires the app to still be running and access to the flash or visible screen.
 
 The arm64 build chooses codecs by capabilities. Direct Log requires Camera2 RAW, GLES compute and a working Main10 encoder. Devices without compatible GPU sharing use the slower P010 buffer path when available. Choose ordinary AVC video if the device cannot encode Main10. No silent downgrade to 8-bit Log.
+
+## 0.1.0-rc1 distribution
+
+The GitHub candidate targets ARM64 Android 13 and later. Camera2 RAW, Main10 and hardware buffer support depend on the lens, driver and codec. Check the capture profile and run preflight on each intended configuration before recording important footage. A short preflight cannot establish sustained performance.
+
+A development install and a GitHub install signed by different keys cannot update each other. Preserve private app data and media before changing channels. Never uninstall as part of an automated upgrade. For a future Play listing, coordinate the app signing certificate before enrollment and use a separate upload key. The GitHub APK is for direct installation. See [Android app signing](https://developer.android.com/studio/publish/app-signing).
+
+### Recovery and monitoring
+
+- General Settings → Retry interrupted joins requeues journaled multipart takes. Files stay separate if sample verification fails. Keep space for a second copy until the join completes.
+- Run `traw INPUT.traw --index > index.csv` with the desktop Rust tool to list zero-based frame number, byte offset, record length, timestamp in ns, width and height. Only complete records are listed. Check the exit code for a damaged tail. Use a new destination with `traw INPUT.traw RECOVERED.traw` to recover complete frames.
+- Live phone display can switch to 320 × 180 at up to 10 fps. This only changes monitor traffic. The normal stream remains 640 × 360 RGBA.

@@ -26,11 +26,11 @@ SESSION = ROOT / "build" / "remote-session.json"
 TITLES = {10:"Resolution",11:"Frame rate",12:"Codec",13:"Video bitrate",14:"Microphone",15:"AAC bitrate",16:"Monitor",17:"Zebra threshold",18:"Grid",19:"Frame guides",20:"Rotation",21:"White balance",22:"Zoom",23:"Focus diopters ×10",24:"Torch",25:"Electronic stabilizer",26:"Optical stabilizer",27:"Exposure bias",28:"Peaking sensitivity",29:"Focus assist",30:"Desqueeze",31:"RAW burst limit",32:"Shutter display",33:"Scope",34:"Time lapse",35:"Keep free MiB",36:"RAW capture",37:"On RAW frame gap",38:"Camera",39:"Edge enhancement",41:"Preview tint",42:"Motion",43:"Monitor LUT",44:"RAW format",45:"RAW resolution",46:"Log gamut",47:"Log / HLG tint",48:"RAW gain",49:"RAW compression",50:"Recording destination",51:"Laptop sampling rate",52:"Background recording",53:"HEVC bitrate mode",54:"HEVC constant quality",55:"Monitor LUT strength",56:"Recording LUT"}
 TITLES.update({57:"Baked output",58:"Exposure offset",59:"Highlight recovery",60:"Detail",61:"RAW crop",62:"Benchmark",63:"Local library"})
 TITLES.update({64:"White balance (Kelvin, 0 for AWB)",65:"Green / magenta tint"})
-TITLES.update({66:"Rate control",72:"Mode",73:"Transfer Function",74:"Clipping warning",29:"Magnify",48:"Microphone gain (dB)",46:"Color Space",44:"RAW format"})
+TITLES.update({66:"Rate control",72:"Mode",73:"Transfer Function",74:"Clipping warning",75:"Flash when recording stops",29:"Magnify",48:"Microphone gain (dB)",46:"Color Space",44:"RAW format"})
 TITLES.update({71:"Direct Log height (720/1080 HD, 0 = half sensor)",67:"Lock exposure on record",68:"Lock white balance on record",69:"Lock focus on record",70:"Keyframe interval (frames, 0 = 1 s)"})
 NAMES={12:["H.264","HEVC"],14:["Silent","Microphone"],16:["Clean","Zebra","Peaking","False color","Mono","Clipping"],18:["Off","Thirds","Center","Quarters"],20:["Sensor","180°","90°","270°"],36:["Burst","Video"],37:["Stop and save","Continue and warn","Step down next take"],44:["Sensor 16-bit","Packed RAW10","S-Log3","HDR HLG","HDR PQ 1000 nit","Rec.709 SDR","Linear"],45:["Full","Half","Quarter"],46:["BT.2020","BT.709"],49:["Off","Lossless"],50:["Phone storage","Paired laptop","Pair laptop via file"]}
 
-NAMES.update({72:["Video","Photo","Burst","Time-lapse","RAW Video","Direct Log Video"],73:["S-Log3","HLG","PQ","Rec.709","Linear","LogC3","Apple Log","ACEScct","DaVinci Intermediate"],74:["Off","On"]})
+NAMES.update({72:["Video","Photo","Burst","Time-lapse","RAW Video","Direct Log Video"],73:["S-Log3","HLG","PQ","Rec.709","Linear","LogC3","Apple Log","ACEScct","DaVinci Intermediate"],74:["Off","On"],75:["Off","On"],52:["Off","On"]})
 def adb_path():
     return str(Path(os.environ["ANDROID_HOME"]) / "platform-tools/adb.exe")
 
@@ -166,7 +166,7 @@ h1{font-size:22px}button,select,input{font:inherit;background:#26272d;color:#eee
 </style><h1>TurtleCam Remote</h1><p id=status>Connecting</p><div>
 <button class=primary onclick="cmd(1)">Record</button><button onclick="cmd(window.capturePhase===8?9:2)">Stop</button><button onclick="cmd(13)">Sony S-Log3</button>
 <button onclick="cmd(10)">Focus lock / unlock</button><button onclick="cmd(7)">Dim</button><button onclick="cmd(8)">Restore</button>
-<label><input type=checkbox id=live>Live phone display</label><label>Import LUT <input type=file id=lut accept=".cube,.png"></label></div>
+<label><input type=checkbox id=live>Live phone display</label><label><input id=low type=checkbox>320 × 180 · 10 fps max</label><label>Import LUT <input type=file id=lut accept=".cube,.png"></label></div>
 <canvas id=preview width=640 height=360 style="width:100%;height:auto;transform:scaleY(-1);touch-action:none" hidden></canvas><div><label>ISO <input id=iso type=number min=0 step=1 value=200></label><button onclick="cmd(100000+Number(iso.value))">Set ISO</button><label>Exposure µs <input id=exposure type=number min=0 value=16667></label><button onclick="cmd(200000+Number(exposure.value))">Set shutter</button><button onclick="cmd(100000)">Auto exposure</button></div><div id=grid></div>
 <script>
 const base=location.pathname.replace(/\/$/,'');
@@ -182,13 +182,18 @@ const previewStatus=document.createElement('span');
 liveToggle.closest('label').after(previewStatus);
 let liveRequest;
 const ctx=previewImage.getContext('2d',{alpha:false});
+const lowMonitor=document.getElementById('low');
+lowMonitor.onchange=()=>liveToggle.onchange();
 async function streamLive(signal){
+    const small=lowMonitor.checked;
+    previewImage.width=small?320:640;
+    previewImage.height=small?180:360;
     while(!signal.aborted){
         try{
-            const response=await fetch(base+'/live',{signal,cache:'no-store'});
+            const response=await fetch(base+(small?'/low':'/live'),{signal,cache:'no-store'});
             if(!response.ok)throw Error('Camera unavailable');
             const reader=response.body.getReader();
-            const image=ctx.createImageData(640,360);
+            const image=ctx.createImageData(previewImage.width,previewImage.height);
             let offset=0,frames=0,start=performance.now();
             while(!signal.aborted){
                 const {done,value}=await reader.read();
@@ -202,7 +207,7 @@ async function streamLive(signal){
                         ctx.putImageData(image,0,0);previewImage.hidden=false;offset=0;frames++;
                         const now=performance.now();
                         if(now-start>=1000){
-                            previewStatus.textContent=' · 640 × 360 · Lossless RGBA · '+(frames*1000/(now-start)).toFixed(1)+' fps';
+                            previewStatus.textContent=' · '+image.width+' × '+image.height+' · Lossless RGBA · '+(frames*1000/(now-start)).toFixed(1)+' fps';
                             frames=0;start=now;
                         }
                     }
@@ -240,9 +245,9 @@ class Dashboard(BaseHTTPRequestHandler):
         try:
             if route==prefix or route==prefix+"/":self.reply(200,"text/html; charset=utf-8",PAGE.encode())
             elif route==prefix+"/state":self.reply(200,"application/json",json.dumps(snapshot(self.server.token)).encode())
-            elif route==prefix+"/live":
+            elif route in (prefix+"/live",prefix+"/low"):
                 with socket.create_connection(("127.0.0.1",CONTROL_PORT),timeout=5) as phone:
-                    phone.sendall((self.server.token+" LIVE\n").encode())
+                    phone.sendall((self.server.token+(" LIVE_LOW\n" if route.endswith("/low") else " LIVE\n")).encode())
                     self.send_response(200)
                     self.send_header("Content-Type","application/octet-stream")
                     self.send_header("Cache-Control","no-store")

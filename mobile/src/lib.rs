@@ -65,25 +65,40 @@ fn android_main(app: android_activity::AndroidApp) {
         }
         let opening = cx.open_window(WindowOptions::default(), |_, cx| {
             cx.new(|cx| {
-                cx.spawn(async move |entity, cx| loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(150))
-                        .await;
-                    if entity
-                        .update(cx, |this: &mut Deck, cx| {
-                            let next = snapshot();
-                            let tick = this.clock.elapsed().as_secs();
-                            if next != this.data
-                                || (this.engine.phase == Phase::Recording && tick != this.tick)
-                            {
-                                this.tick = tick;
-                                this.data = next;
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
+                cx.spawn(async move |entity, cx| {
+                    let mut live = false;
+                    let mut next_snapshot = Duration::ZERO;
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(if live { 20 } else { 100 }))
+                            .await;
+                        if entity
+                            .update(cx, |this: &mut Deck, cx| {
+                                let now = this.clock.elapsed();
+                                if now >= next_snapshot {
+                                    next_snapshot = now + Duration::from_millis(95);
+                                    let next = snapshot();
+                                    if next != this.data || (live && now.as_secs() != this.tick) {
+                                        this.tick = now.as_secs();
+                                        this.data = next;
+                                        cx.notify();
+                                    }
+                                }
+                                live = matches!(this.engine.phase, Phase::Raw | Phase::Recording);
+                                let amplitude = if live { exchange(-16).unwrap_or(0) } else { 0 };
+                                let bars = ((1. + (amplitude.max(1) as f32 / 32768.).log10() / 3.)
+                                    .clamp(0., 1.)
+                                    * 8.)
+                                    .ceil() as u8;
+                                if bars != this.bars {
+                                    this.bars = bars;
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
                 })
                 .detach();
