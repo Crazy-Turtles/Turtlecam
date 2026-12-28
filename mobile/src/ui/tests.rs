@@ -21,3 +21,24 @@ fn snapshot_tracks_java_mode_and_rate() {
     assert!(s.locked);
     assert!(Setting::Bitrate.enabled(&s).is_err());
 }
+
+#[test]
+fn live_settings_preserve_recording_configuration() {
+    let mut s = Snapshot::parse("264");
+    s.v[72] = 5;
+    s.v[44] = 1;
+    for key in [1, 2, 11, 21, 22, 23, 24, 43, 46, 55, 64, 71, 72, 73] {
+        s.options[key] = vec![0, 1];
+    }
+    for k in [Setting::Iso, Setting::Shutter, Setting::Focus, Setting::Torch, Setting::Lut, Setting::Kelvin] {
+        assert!(k.enabled(&s).is_ok(), "{k:?}");
+    }
+    for k in [Setting::Zoom, Setting::Fps, Setting::DirectSize, Setting::Transfer, Setting::Space, Setting::Mode] {
+        assert!(k.enabled(&s).is_err(), "{k:?}");
+    }
+    s.v[56] = 1;
+    assert!(Setting::Lut.enabled(&s).is_err());
+    s.status = 259;
+    s.v[72] = 0;
+    assert!(Setting::Zoom.enabled(&s).is_ok());
+}

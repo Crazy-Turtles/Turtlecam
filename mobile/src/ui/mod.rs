@@ -26,6 +26,7 @@ pub(super) struct Deck {
     pub(super) bars: [u8; 3],
     compact: bool,
     drag: Option<i32>,
+    pinch_zoom: Option<f32>,
     last_check: i32,
     panel: Option<Panel>,
     choice: Option<Setting>,
@@ -43,6 +44,7 @@ impl Deck {
             bars: [0; 3],
             compact: false,
             drag: None,
+            pinch_zoom: None,
             last_check: 0,
             panel: None,
             choice: None,
@@ -196,6 +198,7 @@ impl Render for Deck {
             self.send(8);
             self.black = false;
         }
+        let gestures = cx.weak_entity();
         let mut root = div()
             .relative()
             .size_full()
@@ -203,15 +206,62 @@ impl Render for Deck {
             .bg(rgba(CLEAR))
             .text_color(rgb(TEXT))
             .text_size(px(BODY))
-            .child(div().absolute().size_full().id("target").on_mouse_down(
+            .child(div().absolute().size_full().id("target")
+                .child(canvas(|b, _, _| b, move |_, bounds, window, _| {
+                    let entity = gestures.clone();
+                    window.on_mouse_event(move |e: &LongPressEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble || !bounds.contains(&e.position) { return; }
+                        let size = window.viewport_size();
+                        let _ = entity.update(cx, |d, cx| {
+                            if d.panel.is_none() && !d.black {
+                                focus_at(
+                                    (f32::from(e.position.x) * 10000. / f32::from(size.width)) as i32,
+                                    (f32::from(e.position.y) * 10000. / f32::from(size.height)) as i32,
+                                    true,
+                                );
+                                d.marker = Some(e.position);
+                                cx.notify();
+                            }
+                        });
+                    });
+                }).absolute().size_full())
+                .on_pinch(cx.listener(|d, e: &PinchEvent, _, cx| {
+                    if d.panel.is_some() || d.black { d.pinch_zoom=None; return; }
+                    match e.phase {
+                        TouchPhase::Started => {
+                            let s=Snapshot::parse(&d.data);
+                            if matches!(s.v[72],0 | 3) && s.zoom.1 < s.zoom.2 {
+                                d.pinch_zoom=Some(s.zoom.0 as f32 / 1000.);
+                            }
+                        }
+                        TouchPhase::Moved => {
+                            if let Some(value) = &mut d.pinch_zoom {
+                                let s=Snapshot::parse(&d.data);
+                                *value=(*value * (1. + e.delta)).clamp(s.zoom.1 as f32 / 1000.,s.zoom.2 as f32 / 1000.);
+                                super::set_zoom(*value,false);
+                            }
+                        }
+                        TouchPhase::Ended | TouchPhase::Cancelled => {
+                            if let Some(value)=d.pinch_zoom.take() { super::set_zoom(value,true); }
+                        }
+                    }
+                    cx.stop_propagation();
+                }))
+                .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if this.panel.take().is_none() {
                         let bounds = window.viewport_size();
+                        if event.click_count == 2 && matches!(Snapshot::parse(&this.data).v[72], 0 | 3) {
+                            super::set_zoom(1., true);
+                            cx.notify();
+                            return;
+                        }
                         focus_at(
                             (f32::from(event.position.x) * 10000. / f32::from(bounds.width)) as i32,
                             (f32::from(event.position.y) * 10000. / f32::from(bounds.height))
                                 as i32,
+                            false,
                         );
                         this.marker = Some(event.position);
                     }

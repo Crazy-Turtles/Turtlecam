@@ -3,6 +3,10 @@ import java.util.Arrays;
 public final class ProfileTest {
     static void require(boolean valid){if(!valid)throw new AssertionError();}
     public static void main(String[] args){
+        require(Profile.snapAngle(0,359)==0 && Profile.snapAngle(0,59)==0);
+        require(Profile.snapAngle(0,60)==90 && Profile.snapAngle(270,330)==0);
+        require(Profile.snapAngle(180,240)==270 && Profile.snapAngle(90,150)==180);
+        require(!Profile.excessiveDrops(199,1) && Profile.excessiveDrops(198,1));
         require(Profile.autoShutter(25,1,5000000L,800,100,3200,1000,33333333)==20000000L);
         require(Profile.autoShutter(25,0,5000000L,100,100,3200,1000,33333333)==5000000L);
         require(Profile.autoShutter(25,2,5000000L,800,100,3200,1000,33333333)==16666666L);

@@ -57,7 +57,15 @@ impl Deck {
                         cx.notify();
                     })),
             )
-            .child(hint(label));
+            .child(hint(if s.countdown>0 {format!("{} s · Cancel", s.countdown)} else {label.into()}));
+        if enabled && self.panel.is_none() {
+            let mut library=button(83, if s.thumbnail.is_some() { "" } else { "Clips" },cx,|d| d.send(6301))
+                .bg(rgba(GLASS));
+            if let Some(path)=&s.thumbnail {
+                library=library.child(img(path.clone()).size(px(TOUCH)).rounded_md().object_fit(ObjectFit::Cover));
+            }
+            rail=rail.child(library);
+        }
         if active {
             rail.child(
                 button(81, "Dim", cx, |d| {

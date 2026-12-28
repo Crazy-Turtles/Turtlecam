@@ -117,13 +117,7 @@ fn action(id: usize, title: &str, cmd: i32, s: &Snapshot, cx: &mut Context<Deck>
 fn row(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Stateful<Div> {
     let key = k.key();
     let reason = k.enabled(s).err();
-    let value = if reason.is_some()
-        && !(key == 12 && s.v[72] == 5 || key == 46 && s.v[72] == 5 || s.busy())
-    {
-        String::new()
-    } else {
-        s.value(key)
-    };
+    let value = s.value(key);
     let toggle = k.values(s).len() == 2
         && k.values(s).contains(&0)
         && k.values(s).contains(&1)
@@ -190,6 +184,7 @@ fn options(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
     if slider::supported(key) && !ruler {
         list = list.child(slider::slider(k, s, cx));
     }
+    if key == 22 { return list; }
     let mut choices: Vec<_> = k.values(s).iter().copied().enumerate().collect();
     if key == 71 && !s.options[71].contains(&1) {
         choices.push((99, 1));
@@ -357,8 +352,8 @@ impl Deck {
                 if full {
                     let group = match k {
                         Setting::Screen => Some("RECORDING"),
-                        Setting::RawFormat => Some("FORMAT AND STORAGE"),
-                        Setting::Destination => Some("DESTINATION"),
+                        Setting::RawFormat => Some("RAW"),
+                        Setting::StopFlash => Some("WATCHDOG"),
                         _ => None,
                     };
                     if let Some(name) = group {
@@ -372,6 +367,9 @@ impl Deck {
                 }
             }
             match p {
+                Panel::Focus if matches!(s.status & 255, 3 | 8) && s.v[23] < 0 && !s.options[69].is_empty() => {
+                    content = content.child(button(409, if s.focus == 3 { "Unlock focus" } else { "Lock focus" }, cx, |d| d.send(10)));
+                }
                 Panel::Lut => {
                     content = content.child(action(402, "Import .cube or PNG", 4303, s, cx))
                 }
@@ -380,12 +378,19 @@ impl Deck {
                         content =
                             content.child(action(403, "Pair laptop", 5000 + index as i32, s, cx));
                     }
+                    content = content.child(if s.recommended {
+                        action(411, "Recommended for this phone", 6306, s, cx)
+                    } else {
+                        button(411, "Recommended for this phone", cx, |_| {})
+                            .text_color(rgb(DIM)).child(hint(" · Run a passing preflight first"))
+                    });
                     content = content
                         .child(action(404, "Clip library", 6301, s, cx))
                         .child(action(405, "Presets", 6302, s, cx))
                         .child(action(407, "Capture profile", 6303, s, cx))
                         .child(action(408, "Retry interrupted joins", 6304, s, cx))
-                        .child(action(406, "Run 10 s preflight", 6201, s, cx));
+                        .child(action(406, "Run 10 s preflight", 6201, s, cx))
+                        .child(action(410, if s.mute_drop_warning { "Enable frame drop warnings" } else { "Don't warn about frame drops again" }, 6305, s, cx));
                 }
                 _ => {}
             }

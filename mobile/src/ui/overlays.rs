@@ -30,6 +30,19 @@ impl Deck {
         } else {
             String::new()
         };
+        let timecode=format!("{:02}:{:02}:{:02}",sec/3600,sec/60%60,sec%60);
+        let quarter_turn=s.angle_during_take;
+        // Limit the first on-device SVG check to the timer. Camera controls and
+        // their hit targets stay in the standard layout until this is qualified.
+        let mut timer=div().flex().justify_center().items_center();
+        if matches!(s.status & 255,3 | 8 | 4) && quarter_turn!=0 {
+            let svg_text=format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 56 56"><text x="28" y="32" fill="#ffffff" font-family="sans-serif" font-size="11" text-anchor="middle">{timecode}</text></svg>"##);
+            timer=timer.size(px(56.)).child(svg().data(svg_text.as_bytes()).size(px(56.))
+                .text_color(rgb(TEXT))
+                .with_transformation(Transformation::rotate(radians(-(quarter_turn as f32).to_radians()))));
+        }else{
+            timer=timer.child(timecode);
+        }
         let mut overlay = div()
             .absolute()
             .top(px(self.bar_height() + GAP))
@@ -52,12 +65,12 @@ impl Deck {
                     .px_2()
                     .py_1()
                     .text_size(px(SMALL))
+                    .child(div().flex().items_center().gap_1().child(timer).child(msg))
                     .child(format!(
-                        "{:02}:{:02}:{:02}   {}",
-                        sec / 3600,
-                        sec / 60 % 60,
-                        sec % 60,
-                        msg
+                        "~{} min free{}{}",
+                        s.minutes,
+                        if (0..=100).contains(&s.battery) { format!(" · {}% battery", s.battery) } else { String::new() },
+                        s.heat.map(|heat| format!(" · Heat {heat}%")).unwrap_or_default(),
                     )),
             )
             .child(chip(61, Panel::Histogram, s.clipping(), cx).bg(rgba(GLASS)));

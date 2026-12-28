@@ -2,8 +2,17 @@ use super::settings::name;
 #[derive(Clone)]
 pub struct Snapshot {
     pub convert25: bool,
+    pub countdown: i32,
+    pub thumbnail: Option<std::path::PathBuf>,
+    pub recommended: bool,
+    pub zoom: (i32, i32, i32),
+    pub angle: i32,
+    pub angle_during_take: i32,
+    pub mute_drop_warning: bool,
+    pub battery: i32,
+    pub heat: Option<i32>,
     pub check: i32,
-    pub v: [i32; 85],
+    pub v: [i32; 86],
     pub options: Vec<Vec<i32>>,
     pub status: u32,
     pub iso: i32,
@@ -62,9 +71,18 @@ impl Snapshot {
         let measured = next();
         let mut s = Self {
             convert25: false,
+            countdown: 0,
+            thumbnail: None,
+            recommended: false,
+            zoom: (1000, 1000, 1000),
+            angle: 0,
+            angle_during_take: 0,
+            mute_drop_warning: false,
+            battery: -1,
+            heat: None,
             check: 0,
-            v: [0; 85],
-            options: vec![vec![]; 85],
+            v: [0; 86],
+            options: vec![vec![]; 86],
             status,
             iso,
             us,
@@ -86,11 +104,28 @@ impl Snapshot {
             custom: false,
         };
         for row in fields {
+            if let Some(path)=row.strip_prefix("-13,") {
+                if !path.is_empty() { s.thumbnail=Some(path.into()); }
+                continue;
+            }
             let mut n = row.split(',').filter_map(|x| x.parse::<i32>().ok());
             let (Some(key), Some(val)) = (n.next(), n.next()) else {
                 continue;
             };
             match key {
+                -12 => s.recommended = val == 1,
+                -11 => s.countdown = val,
+                -10 => s.mute_drop_warning = val == 1,
+                -7 => {
+                    s.angle = val;
+                    s.angle_during_take = n.next().unwrap_or(0);
+                }
+                -9 => {
+                    s.battery = val;
+                    let heat = n.next();
+                    s.heat = heat.filter(|_| n.next() == Some(1));
+                }
+                -8 => s.zoom = (val, n.next().unwrap_or(1000), n.next().unwrap_or(1000)),
                 -6 => s.convert25 = val == 1,
                 -5 => s.check = val,
                 -1 => s.raw = (val, n.next().unwrap_or(0)),
@@ -110,7 +145,7 @@ impl Snapshot {
                         format!("{side} {}", -key - 99)
                     });
                 }
-                0..=84 => {
+                0..=85 => {
                     s.v[key as usize] = val;
                     s.options[key as usize] = n.collect();
                 }
@@ -171,6 +206,7 @@ impl Snapshot {
             1 => v.to_string(),
             2 if self.v[32] == 1 => format!("{:.1}°", v as f64 * self.v[11] as f64 * 0.00036),
             2 => format!("1/{:.0}", 1e6 / v as f64),
+            22 if v == self.v[22] && matches!(self.v[72], 0 | 3) => format!("{:.2}×", self.zoom.0 as f32 / 1000.),
             38 => self
                 .lenses
                 .get(v as usize)

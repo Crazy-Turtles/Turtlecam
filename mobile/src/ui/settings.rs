@@ -74,6 +74,7 @@ pub enum Setting {
     FreezeAlert = 82,
     WatchVibrate = 83,
     WatchNotify = 84,
+    Countdown = 85,
 }
 impl Setting {
     pub const ALL: &'static [Self] = &[
@@ -149,6 +150,7 @@ impl Setting {
         Self::FreezeAlert,
         Self::WatchVibrate,
         Self::WatchNotify,
+        Self::Countdown,
     ];
     pub fn key(self) -> usize {
         self as usize
@@ -188,7 +190,7 @@ impl Setting {
             Self::Reserve => Panel::General,
             Self::Gaps => Panel::General,
             Self::Camera => Panel::Lens,
-            Self::Edge => Panel::General,
+            Self::Edge => Panel::Color,
             Self::PreviewTint => Panel::Preview,
             Self::Motion => Panel::General,
             Self::Lut => Panel::Lut,
@@ -209,7 +211,8 @@ impl Setting {
             | Self::CrashAlert
             | Self::FreezeAlert
             | Self::WatchVibrate
-            | Self::WatchNotify => Panel::General,
+            | Self::WatchNotify
+            | Self::Countdown => Panel::General,
             Self::Quality => Panel::Rate,
             Self::Strength => Panel::Lut,
             Self::Bake => Panel::Lut,
@@ -243,7 +246,10 @@ impl Setting {
         let video = mode == 0 || mode == 3;
         let still = mode == 1 || mode == 2;
         let why = match k {
-            _ if s.busy() && !matches!(k,16..=19|28..=30|33|41|55|74) => "Stop recording to change",
+            _ if s.busy() && !matches!(k,16..=19|28..=30|33|41|74)
+                && !(matches!(s.status & 255, 3 | 8) && !still
+                    && (matches!(k, 1 | 2 | 21..=24 | 27 | 64 | 65)
+                        || matches!(k, 43 | 55) && v[56] == 0)) => "Stop recording to change",
             12 if direct => "HEVC Main10 required",
             12 | 13 | 54 | 66 | 70 if !video && !direct => "No video encoder",
             13 if v[66] == 0 => "Quality sets the rate",
@@ -269,6 +275,7 @@ impl Setting {
             25 | 39 if !video => "ISP video only",
             27 if still => "Automatic still exposure",
             27 if s.manual_iso > 0 => "Manual exposure",
+            27 if s.locked && self.values(s).len()>1 && s.options[1].is_empty() => "Exposure locked by this lens",
             65 if v[64] == 0 => "Choose a manual Kelvin",
             69 if v[23] >= 0 => "Manual focus is fixed",
             67 if still => "Video modes only",
@@ -283,7 +290,7 @@ impl Setting {
         Err(why)
     }
 }
-const TITLES: [&str; 85] = [
+const TITLES: [&str; 86] = [
     "",
     "ISO",
     "Shutter",
@@ -304,7 +311,7 @@ const TITLES: [&str; 85] = [
     "Zebra threshold",
     "Grid",
     "Frame guides",
-    "Rotation",
+    "Picture rotation (preview and file)",
     "White balance",
     "Zoom",
     "Focus",
@@ -369,6 +376,7 @@ const TITLES: [&str; 85] = [
     "Recording freeze",
     "Vibrate on interruption",
     "Post alert notification",
+    "Record countdown",
 ];
 pub fn name(k: usize, v: i32) -> String {
     let choice = |s: &[&str]| s.get(v as usize).unwrap_or(&"Auto").to_string();
@@ -429,6 +437,8 @@ pub fn name(k: usize, v: i32) -> String {
         20 => choice(&["Sensor", "180°", "90°", "270°"]),
         35 if v == 0 => "Custom MiB…".into(),
         77..=82 => choice(&["Off", "One flash", "Three flashes", "Repeat · 1 min"]),
+        85 if v == 0 => "Off".into(),
+        85 => format!("{v} s"),
         75 | 83 | 84 => choice(&["Off", "On"]),
         76 if v == 0 => "Off".into(),
         76 if v == 50 => "Low".into(),

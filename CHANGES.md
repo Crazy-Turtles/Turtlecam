@@ -1,5 +1,12 @@
 # TurtleCam changes
 
+## 0.1.4
+
+- Update exposure, focus, white balance and monitoring on the live capture request. Preserve the active sensor session in RAW and Direct Log.
+- Add continuous ordinary-video zoom, capture countdown, a recent MP4 thumbnail and a preset from a passing preflight.
+- Preserve the activity orientation lock. Add a rotating timer experiment for physical orientation changes during takes.
+- Group capture settings and report battery, heat, storage time and profile-specific dropped-frame risk.
+
 ## 0.1.3
 
 - Hold the activity and viewfinder orientation during startup, capture and saving. Restore sensor rotation when the session returns to idle or exits with an error.

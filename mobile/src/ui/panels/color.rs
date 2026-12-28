@@ -6,5 +6,6 @@ pub const ITEMS: &[Setting] = &[
     Setting::Recover,
     Setting::Noise,
     Setting::Detail,
+    Setting::Edge,
     Setting::LogTint,
 ];

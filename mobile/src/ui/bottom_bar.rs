@@ -49,7 +49,7 @@ pub fn bar(s: &Snapshot, compact: bool, cx: &mut Context<Deck>) -> Div {
                 .flex_col()
                 .child(
                     div()
-                        .text_color(rgb(if changed { ACCENT } else { TEXT }))
+                        .text_color(rgb(if changed || p == Panel::Iso && s.iso > 800 { ACCENT } else { TEXT }))
                         .child(value),
                 )
                 .child(hint(title)),
@@ -65,9 +65,9 @@ pub fn bar(s: &Snapshot, compact: bool, cx: &mut Context<Deck>) -> Div {
             } else if matches!(s.v[72], 1 | 2) || s.options[67].is_empty() {
                 "AE —"
             } else if lock {
-                "AE lock"
+                "Lock on REC: On"
             } else {
-                "AE off"
+                "Lock on REC: Off"
             },
             cx,
             move |d| {

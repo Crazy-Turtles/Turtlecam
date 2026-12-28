@@ -19,6 +19,13 @@ final class Profile {
         if(fps!=25 && ns>target)value=ns;
         return Math.max(minNs,Math.min(value,Math.min(maxNs,1000000000L/fps)));
     }
+    static int snapAngle(int previous,int measured){
+        int delta=(measured-previous+540)%360-180;
+        return Math.abs(delta)<60?previous:((measured+45)/90*90)%360;
+    }
+    static boolean excessiveDrops(int saved,int missed){
+        return missed*200L>saved+(long)missed;
+    }
     static int noise(int height,int fps){
         return (height==1080 || height==720) && fps<=30?50:0;
     }

@@ -17,11 +17,9 @@ pub fn bar(s: &Snapshot, compact: bool, cx: &mut Context<Deck>) -> Div {
     .into_iter()
     .enumerate()
     {
-        let mut item = button(10 + i, if i == 3 { "HDR" } else { "" }, cx, move |d| {
+        if i == 0 { continue; }
+        let mut item = button(10 + i, if i == 3 { "COLOR" } else { "" }, cx, move |d| {
             d.open(p);
-            if i == 0 && d.panel.is_some() {
-                d.choice = Some(Setting::Guides)
-            }
         });
         if i != 3 {
             item = item.child(icon(i));

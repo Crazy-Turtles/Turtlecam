@@ -1,3 +1,11 @@
+# TurtleCam 0.1.4 live controls
+
+On the Snapdragon SM8475, the signed v0.1.3 baseline saved 307 frames at 1080p24 and 303 at 4K24, with zero estimated drops. The live-controls candidate saved 303 and 302 frames in the matching short runs. Shared P010 input was used throughout. Upload time was 2.89 → 2.79 ms/frame at 1080p and 2.76 → 2.71 ms/frame at 4K. Input, map and copy counters were zero. Single runs do not establish a performance improvement.
+
+The live-controls candidate saved 158 ordinary, 118 RAW and 122 Direct Log frames in the final control checks, with zero estimated drops. RAW and Direct Log CSVs show ISO 400, 10 ms shutter, changed focus distances and changed white-balance gains. Monitor commands were paired laptop commands. The focus trigger reached the sensor session, but autofocus did not acquire on the test scene. The ordinary video zoom target switched to 2× and the clip saved. Zoom smoothness was not independently measured.
+
+The 10-minute 1080p24 Direct Log test saved 14,418 frames with zero estimated drops. The shortened 4K24 run saved 743 frames with zero estimated drops over 30.9 seconds. Both files reached encoder finalization. The live-control and endurance tests preceded the addition of countdown, clip thumbnail, recommended preset and the experimental rotating SVG timer. The SM7635 fallback, all-angle rotation, split-screen, fold/unfold, every-panel screenshots and the MotionCam comparison were not run.
+
 # TurtleCam 0.1.3 rotation check
 
 The signed ARM64 release installed over 0.1.2 on the SM7635. Both paired 1080p24 takes reached Saved. Direct Log held landscape, recorded 374 frames with zero gaps and returned to portrait. Ordinary Video held portrait while Android proposed landscape and then portrait. It saved 406 frames with one estimated miss (83.304 ms maximum gap). Automatic rotation resumed in landscape. The camera process stayed alive. These checks used Android display state and recorder telemetry. No independent file decode or background rotation test was run.

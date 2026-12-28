@@ -19,14 +19,27 @@ fn exchange(command: i32) -> Result<u32, String> {
         .map_err(|e| e.to_string())
     })
 }
-fn focus_at(x: i32, y: i32) {
+fn focus_at(x: i32, y: i32, lock: bool) {
     let _ = platform::with_env(|env| {
         let activity = platform::activity(env)?;
         env.call_method(
             &activity,
-            jni::jni_str!("focusAt"),
+            if lock { jni::jni_str!("focusAndExposureAt") } else { jni::jni_str!("focusAt") },
             jni::jni_sig!("(II)V"),
             &[jni::JValue::Int(x), jni::JValue::Int(y)],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    });
+}
+fn set_zoom(ratio: f32, commit: bool) {
+    let _ = platform::with_env(|env| {
+        let activity = platform::activity(env)?;
+        env.call_method(
+            &activity,
+            jni::jni_str!("setZoom"),
+            jni::jni_sig!("(FZ)V"),
+            &[jni::JValue::Float(ratio), jni::JValue::Bool(commit)],
         )
         .map(|_| ())
         .map_err(|e| e.to_string())

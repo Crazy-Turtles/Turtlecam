@@ -61,9 +61,8 @@ def snapshot(token):
     options={}
     for item in parts[20:]:
         vals=item.split(",")
-        if len(vals)<2:continue
+        if len(vals)<2 or int(vals[0])<=0:continue
         key,current,*choices=map(int,vals)
-        if key<=0:continue
         options[str(key)]={"title":TITLES.get(key,str(key)),"current":current,"choices":[{"index":i,"value":n,"label":{0:"Off",50:"Low",100:"High"}.get(n,str(n)) if key==76 else NAMES[key][n] if key in NAMES and 0<=n<len(NAMES[key]) else str(n)} for i,n in enumerate(choices)]}
     return {"phase":int(parts[0])&255,"iso":parts[1],"shutter_us":parts[2],"frames":parts[9],"warning":parts[14],"seconds":parts[15],"dropped":parts[17],"focus":parts[18],"measured_mbps":parts[19],"options":options}
 

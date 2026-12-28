@@ -45,9 +45,15 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
     if steps.len() < 2 {
         return div();
     }
-    let lo = steps[0].1;
-    let hi = steps.last().unwrap().1;
-    let current = s.v[key];
+    let zoom = key == 22;
+    let (current, lo, hi) = if zoom {
+        s.zoom
+    } else {
+        (s.v[key], steps[0].1, steps.last().unwrap().1)
+    };
+    if lo >= hi {
+        return div();
+    }
     let value = if current == 0 && key == 1 {
         s.iso
     } else if current == 0 && key == 2 {
@@ -56,7 +62,7 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
         current
     }
     .clamp(lo, hi);
-    let log = key <= 2;
+    let log = key <= 2 || zoom;
     let ratio = if log {
         (value as f32 / lo as f32).ln() / (hi as f32 / lo as f32).ln()
     } else {
@@ -72,7 +78,7 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
     };
     let track = Rc::new(Cell::new((0f32, 0f32)));
     let bounds = track.clone();
-    let change = move |d: &mut Deck, x: Pixels| {
+    let change = move |d: &mut Deck, x: Pixels, commit: bool| {
         let (left, width) = track.get();
         if width <= 0. {
             return;
@@ -83,6 +89,11 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
         } else {
             lo as f32 + t * (hi - lo) as f32
         };
+        if zoom {
+            d.drag = Some(2200);
+            super::super::set_zoom(v / 1000., commit);
+            return;
+        }
         let cmd = send(v.round() as i32);
         if d.drag != Some(cmd) {
             d.drag = Some(cmd);
@@ -110,7 +121,7 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
             );
         }
     }
-    let readout = if auto == Some(current) && key > 2 {
+    let readout = if zoom { format!("{:.2}×", value as f32 / 1000.) } else if auto == Some(current) && key > 2 {
         s.label(key, current)
     } else if key == 2 {
         format!("{} · {} µs", s.label(key, value), value)
@@ -150,7 +161,7 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
                                 d.drag = None;
                             }
                             if e.phase != TouchPhase::Cancelled {
-                                touch_change(d, e.position.x);
+                                touch_change(d, e.position.x, e.phase == TouchPhase::Ended);
                             }
                             if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
                                 d.drag = None;
@@ -195,6 +206,11 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
                 return;
             }
             let step = if amount > 0. { 1 } else { -1 };
+            if zoom {
+                super::super::set_zoom((value as f32 / 1000.) * 1.05f32.powi(step), true);
+                cx.stop_propagation();
+                return;
+            }
             let cmd = if key <= 2 {
                 key as i32 * 100000 + (value + step).clamp(lo, hi)
             } else {
@@ -209,11 +225,13 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
             MouseButton::Left,
             cx.listener(move |d, e: &MouseDownEvent, _, cx| {
                 d.drag = None;
-                start(d, e.position.x);
+                start(d, e.position.x, false);
                 cx.stop_propagation();
             }),
         )
-        .on_mouse_move(cx.listener(move |d, e: &MouseMoveEvent, _, cx| {
+        .on_mouse_move(cx.listener({
+            let change=change.clone();
+            move |d, e: &MouseMoveEvent, _, cx| {
             if d.drag.is_some_and(|c| {
                 if key <= 2 {
                     c / 100000 == key as i32
@@ -222,14 +240,31 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
                 }
             }) && e.pressed_button == Some(MouseButton::Left)
             {
-                change(d, e.position.x);
+                change(d, e.position.x, false);
                 cx.stop_propagation();
             }
+        }}))
+        .on_mouse_up(MouseButton::Left, cx.listener({
+            let change = change.clone();
+            move |d, e: &MouseUpEvent, _, _| {
+                if zoom && d.drag == Some(2200) { change(d, e.position.x, true); }
+                d.drag = None;
+            }
         }))
-        .on_mouse_up(MouseButton::Left, cx.listener(|d, _, _, _| d.drag = None))
-        .on_mouse_up_out(MouseButton::Left, cx.listener(|d, _, _, _| d.drag = None));
+        .on_mouse_up_out(MouseButton::Left, cx.listener(move |d, e: &MouseUpEvent, _, _| {
+            if zoom && d.drag == Some(2200) { change(d, e.position.x, true); }
+            d.drag = None;
+        }));
     let mut bottom = div().flex().justify_between().items_center();
-    if key <= 2 {
+    if zoom {
+        for (i, ratio) in [0.5f32, 1., 2., 5.].into_iter().enumerate() {
+            if (lo..=hi).contains(&((ratio * 1000.) as i32)) {
+                bottom = bottom.child(button(22200 + i, format!("{ratio}×"), cx, move |_| {
+                    super::super::set_zoom(ratio, true);
+                }));
+            }
+        }
+    } else if key <= 2 {
         for delta in [-1, 1] {
             let cmd = key as i32 * 100000 + (value + delta).clamp(lo, hi);
             bottom = bottom.child(
