@@ -69,3 +69,16 @@ Release Rust code and a non-debuggable manifest were installed over the debug pa
 The Qualcomm encoder rejected RGB10 and standard P010 surface buffers. The tiled TP10 framebuffer was incomplete. VENUS P010 worked directly and returned zero code error at the four sampled test positions. The initial HLG trial used the copy fallback and saved 280 frames. After allowing the consumer to acquire the probe image before EOS, both HDR tests used shared hardware buffers. The recording path logs a one-second preview summary, setup and stop results. Per-frame exposure logging is removed. CSV metadata is preserved.
 
 The tests do not establish native 25 fps capture, color calibration, end-to-end lip sync, sustained thermal performance over multiple long takes or zero internal copies inside a vendor codec.
+
+## Release join and background checks, 28 December 2026
+
+SM8475, Adreno 730, development-signed arm64 release. Android reported the package on the user battery exemption list.
+
+| Check | Evidence |
+| --- | --- |
+| 4K S-Log3 25 fps, 150 Mb/s VBR target | HEVC finalized 2874/2874, max reported gap 40 ms. Two parts became one 2,025,114,729-byte MP4. Join readback matched SHA-256 payloads, 2874 video samples and 5389 AAC packets. Last PTS 114920000 and 114944000 µs. |
+| 1080p Direct Log, Home | Frames advanced from 78 to 283, finalized 284/284. |
+| 1080p Direct Log, lock/wake | During Android Dozing, frames advanced from 142 to 558. Finalized 1243/1243 with max reported gap 40 ms. Remote stop. |
+| Stop indication | Camera2 pulse submitted after visible stops. Physical LED output unobserved. |
+
+No 30-minute joined take, ordinary video join, notification Stop, forced low-space failure, or Exynos/XRING hardware qualification in this run. Android Dozing does not prove that always-on display pixels were off.

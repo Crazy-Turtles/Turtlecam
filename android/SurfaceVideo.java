@@ -9,7 +9,7 @@ import java.nio.ByteBuffer;
 
 /** Camera input and mux operations are serialized on the capture handler. */
 final class SurfaceVideo implements AutoCloseable {
-    interface Next { FileDescriptor open()throws Exception; }
+    interface Next { FileDescriptor open(long pts)throws Exception; }
     private MediaCodec codec;
     private MediaMuxer mux;
     private MediaFormat stream;
@@ -49,12 +49,20 @@ final class SurfaceVideo implements AutoCloseable {
                 format.setInteger(MediaFormat.KEY_QUALITY,range.getLower()+(range.getUpper()-range.getLower())*controls.get(54)/2);
             }
             if(!caps.isFormatSupported(format))continue;
-            codec=MediaCodec.createByCodecName(candidate.getName());
+            try{
+                codec=MediaCodec.createByCodecName(candidate.getName());
+                codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
+                input=codec.createInputSurface();
+            }catch(IOException|RuntimeException failure){
+                android.util.Log.w("TurtleCam","Trying another encoder after "+candidate.getName(),failure);
+                if(codec!=null)codec.release();
+                codec=null;
+                continue;
+            }
             break;
         }
         if(codec==null)throw new IOException("Unsupported encoder rate control");
-        codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
-        input=codec.createInputSurface();
+
         mux=new MediaMuxer(fd,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
         if(mic)audio=new SyncAudio();
     }
@@ -87,7 +95,7 @@ final class SurfaceVideo implements AutoCloseable {
         if(audio!=null)audio.pump(first*1000,(first+pts)*1000,false);
         if(requested && (info.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0){
             finishPart();
-            mux=new MediaMuxer(next.open(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            mux=new MediaMuxer(next.open(pts),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             begin(pts);
         }
         info.presentationTimeUs=pts-origin;

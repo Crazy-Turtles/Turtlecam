@@ -43,7 +43,7 @@ final class RawEncoder implements AutoCloseable {
     private volatile int frames;
     int muxedFrames(){return frames;}
     private volatile long first=-1,encodedBytes;
-    interface Segment { FileDescriptor next(int number)throws Exception; }
+    interface Segment { FileDescriptor next(int number,long us)throws Exception; }
     Segment segments;
     private MediaFormat streamFormat;
     private int angle,part=1;
@@ -53,7 +53,7 @@ final class RawEncoder implements AutoCloseable {
         mux.release();
         mux=null;
         track=-1;
-        mux=new MediaMuxer(segments.next(++part),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        mux=new MediaMuxer(segments.next(++part,timestamp),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
         mux.setOrientationHint(angle);
         track=mux.addTrack(streamFormat);
         if(audio!=null)audio.reattach(mux,audioKbps,timestamp);
@@ -310,7 +310,11 @@ final class RawEncoder implements AutoCloseable {
         require(eglMakeCurrent(display,window,window,context),"Compute EGL unavailable");
         width=outputWidth(directHeight,w);height=directHeight>0?directHeight:h/2;
         String pathKey=name+"."+width+"."+height+"."+tag+"."+rec709+"."+fps;
-        if(allowShared && !Boolean.FALSE.equals(verified.get(pathKey))){
+        String extensions=glGetString(GL_EXTENSIONS);
+        boolean gpuInput=extensions!=null && extensions.contains("GL_EXT_YUV_target")
+            && eglQueryString(display,EGL_EXTENSIONS).contains("EGL_ANDROID_native_fence_sync");
+        if(!gpuInput)Log.i("TurtleCam","Using portable P010 path on "+glGetString(GL_RENDERER));
+        if(gpuInput && allowShared && !Boolean.FALSE.equals(verified.get(pathKey))){
             try{
                 for(;;){
                     codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);

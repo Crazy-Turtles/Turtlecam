@@ -10,7 +10,9 @@
  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
  <uses-feature android:name="android.hardware.microphone" android:required="false"/>
  <uses-feature android:name="android.hardware.camera.any"/>
- <application android:label="TurtleCam Dev" android:debuggable="true" android:allowBackup="false" android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+ <application android:icon="@mipmap/turtle" android:label="TurtleCam Dev" android:debuggable="true" android:allowBackup="false" android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+  <service android:name=".JoinService" android:exported="false" android:foregroundServiceType="dataSync"/>
   <service android:name=".CaptureService" android:exported="false" android:foregroundServiceType="camera|microphone"/>
   <activity android:name=".Capture" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|keyboard|navigation|screenLayout|density|uiMode|fontScale|locale|layoutDirection|colorMode" android:screenOrientation="landscape" android:exported="true">
    <meta-data android:name="android.app.lib_name" android:value="turtlecam"/>

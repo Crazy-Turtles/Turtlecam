@@ -6,7 +6,7 @@ import android.content.pm.ServiceInfo;
 import android.os.*;
 import android.util.Log;
 
-/** Keeps an explicitly armed RAW take active while the display is locked. */
+/** Keeps an explicitly armed take active while the display is locked. */
 public final class CaptureService extends Service {
     private static volatile Capture owner;
     private PowerManager.WakeLock wakeLock;
@@ -51,7 +51,7 @@ public final class CaptureService extends Service {
             Log.i("TurtleCam","Foreground capture service active");
         }catch(Exception e){
             Log.e("TurtleCam","Foreground capture service failed",e);
-            if(capture!=null)capture.exchange(9);
+            if(capture!=null)capture.backgroundFailure(e);
             stopSelf();
         }
         return START_NOT_STICKY;

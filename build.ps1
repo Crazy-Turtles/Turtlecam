@@ -34,7 +34,7 @@ $out=if($Release){"build/$Abi/release"}else{"build/$Abi"}
 New-Item -ItemType Directory -Force "$out/classes","$out/lib/$Abi" | Out-Null
 Copy-Item "target/$target/$profile/libturtlecam.so" "$out/lib/$Abi/"
 Invoke-Checked "$bin/${target}33-clang.cmd" @("-shared","-fPIC","-O3","-Wl,-z,max-page-size=16384","android/shared_buffer.c","-landroid","-lEGL","-lGLESv3","-o","$out/lib/$Abi/libturtlebuffer.so")
-Invoke-Checked javac @("--release","11","-cp",$api,"-d","$out/classes","android/Profile.java","android/Capture.java","android/CaptureService.java","android/Controls.java","android/GpuPreview.java","android/RemoteLink.java","android/RawWriter.java","android/SyncAudio.java","android/SurfaceVideo.java","android/ShotReport.java","android/ClipDng.java","android/RawCheck.java","android/RawEncoder.java","android/SharedInput.java","android/Lut.java","android/MotionLog.java","android/Probe.java",".deps/gpui-mobile/src/android/java/dev/gpui/mobile/GpuiPlatformView.java")
+Invoke-Checked javac @("--release","11","-cp",$api,"-d","$out/classes","android/JoinService.java","android/Profile.java","android/Capture.java","android/CaptureService.java","android/Controls.java","android/GpuPreview.java","android/RemoteLink.java","android/RawWriter.java","android/SyncAudio.java","android/SurfaceVideo.java","android/ShotReport.java","android/ClipDng.java","android/RawCheck.java","android/RawEncoder.java","android/SharedInput.java","android/Lut.java","android/MotionLog.java","android/Probe.java",".deps/gpui-mobile/src/android/java/dev/gpui/mobile/GpuiPlatformView.java")
 Invoke-Checked jar @("cf","$out/capture.jar","-C","$out/classes",".")
 Invoke-Checked "$bt/d8.bat" @("--lib",$api,"--min-api","33","--output",$out,"$out/capture.jar")
  $manifest="android/AndroidManifest.xml"
@@ -42,7 +42,16 @@ if($Release){
     $manifest="$out/AndroidManifest.xml"
     (Get-Content android/AndroidManifest.xml -Raw).Replace('android:debuggable="true"','android:debuggable="false"').Replace('TurtleCam Dev','TurtleCam') | Set-Content $manifest
 }
-Invoke-Checked "$bt/aapt2.exe" @("link","-I",$api,"--manifest",$manifest,"-o","$out/base.apk")
+Add-Type -AssemblyName System.Drawing
+New-Item -ItemType Directory -Force "$out/res/mipmap-xxxhdpi" | Out-Null
+$logo=[System.Drawing.Image]::FromFile((Resolve-Path cam_logo.jpeg).Path)
+try {
+    $icon=[System.Drawing.Bitmap]::new($logo,192,192)
+    try { $icon.Save("$out/res/mipmap-xxxhdpi/turtle.png",[System.Drawing.Imaging.ImageFormat]::Png) }
+    finally { $icon.Dispose() }
+} finally { $logo.Dispose() }
+Invoke-Checked "$bt/aapt2.exe" @("compile","--dir","$out/res","-o","$out/res.zip")
+Invoke-Checked "$bt/aapt2.exe" @("link","$out/res.zip","-I",$api,"--manifest",$manifest,"-o","$out/base.apk")
 Invoke-Checked jar @("uf","$out/base.apk","-C",$out,"classes.dex","-C",$out,"lib")
 Invoke-Checked "$bt/zipalign.exe" @("-f","-P","16","4","$out/base.apk","$out/aligned.apk")
 if(!$Release -and !(Test-Path build/debug.p12)){

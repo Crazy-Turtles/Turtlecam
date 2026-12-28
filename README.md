@@ -1,5 +1,7 @@
 # TurtleCam development build
 
+<img src="cam_logo.jpeg" width="112" alt="TurtleCam">
+
 See the [current controls](UI_GUIDE.md) and [UI qualification](UI_RESULTS.md). Earlier measurements describe the builds tested at the time.
 
 Start with the sensor output at 1×. Log monitoring switches to a downsampled compute output while recording with the display active. Keep display LUTs separate from baked output. Review CHANGES.md before relying on experimental modes.
@@ -95,3 +97,13 @@ Convert a RAW take and its matching CSV into a calibrated DNG sequence on the la
 python traw_to_dng.py build/remote-captures/TAKE.traw build/dng-export
 ```
 
+
+## Long takes and background recording
+
+Video and Direct Log still finalize recovery parts during capture. After a successful stop, a foreground worker joins multi-part takes without transcoding. It uses video timestamps from the original recording timeline and the continuous AAC sample clock. The worker re-reads the new MP4 and compares track counts, payload digests, ending timestamps and encoded video frame count before publishing and removing the individual MP4 parts. Sidecars stay separate. Ordinary video goes to Movies/TurtleCam and Direct Log to Download/TurtleCam. Existing recordings are left alone.
+
+Keep an extra take-sized amount of space available above the storage reserve. A 30-minute take at 150 Mb/s needs roughly 34 GB for capture plus another 34 GB temporarily for joining. Leave the parts in place until the saving notification finishes. If space or verification fails, keep the parts. A process kill can leave an unfinished last part.
+
+Enable **Preview → Background recording** before recording. Allow notifications and consider unrestricted battery use in Android app settings. Start recording with TurtleCam visible. The preview turns off for this take. Once the recording notification appears, use Home to change apps or the power button to turn the panel fully off. Stop via the notification. The setting resets on app launch. Force-stop, permission revocation and OEM task killers can interrupt capture. A stop pulse requires the app to still be running and access to the flash or visible screen.
+
+The arm64 build chooses codecs by capabilities. Direct Log requires Camera2 RAW, GLES compute and a working Main10 encoder. Devices without compatible GPU sharing use the slower P010 buffer path when available. Choose ordinary AVC video if the device cannot encode Main10. No silent downgrade to 8-bit Log.

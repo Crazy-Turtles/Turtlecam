@@ -306,7 +306,7 @@ const TITLES: [&str; 75] = [
     "RAW compression",
     "Recording destination",
     "Laptop sampling rate",
-    "Screen-off capture",
+    "Background recording",
     "HEVC bitrate mode",
     "Quality",
     "Monitor LUT strength",
@@ -399,7 +399,7 @@ pub fn name(k: usize, v: i32) -> String {
         ]),
         53 => choice(&["Constant quality", "Variable bitrate", "Constant bitrate"]),
         54 => choice(&["Low", "Medium", "High"]),
-        52 => choice(&["Normal preview", "Foreground service · offscreen preview"]),
+        52 => choice(&["Normal preview", "Power to lock · Home to leave"]),
         51 => {
             if v == 0 {
                 "Camera frame rate".into()

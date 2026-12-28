@@ -51,7 +51,26 @@ public final class Capture extends NativeActivity {
     private boolean prompted;
     private volatile boolean backgroundTake;
     private ImageReader offscreen;
+    private volatile boolean backgroundEnabled;
+    private void explainBackground(){
+        if(!foreground || isDestroyed())return;
+        if(!granted(Manifest.permission.POST_NOTIFICATIONS)){
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},21);
+            return;
+        }
+        if(getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()))return;
+        new android.app.AlertDialog.Builder(this).setTitle("Allow unrestricted battery use?")
+            .setMessage("For long takes, open Battery and choose Unrestricted or No restrictions for TurtleCam. Start recording here, then press Home or the power button. Use the recording notification to stop.")
+            .setNegativeButton("Later",null).setPositiveButton("App settings",(d,w)->{
+                try{startActivity(new android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:"+getPackageName())));}
+                catch(RuntimeException e){Toast.makeText(this,"Open Settings → Apps → TurtleCam → Battery",Toast.LENGTH_LONG).show();}
+            }).show();
+    }
     private void armBackground()throws Exception{
+        if(!foreground || !granted(Manifest.permission.POST_NOTIFICATIONS) ||
+            !getSystemService(android.app.NotificationManager.class).areNotificationsEnabled())
+            throw new IOException("Enable notifications for background Stop");
         android.hardware.camera2.params.StreamConfigurationMap map=characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         Size[] choices=map.getOutputSizes(ImageFormat.YUV_420_888);
         Size selected=Arrays.stream(choices).filter(v->v.getWidth()<=1280 && v.getHeight()<=720).min(Comparator.comparingLong(v->Math.abs((long)v.getWidth()*v.getHeight()-640*480))).orElseThrow(()->new IOException("No offscreen preview stream"));
@@ -59,13 +78,21 @@ public final class Capture extends NativeActivity {
         offscreen.setOnImageAvailableListener(r->{try(Image image=r.acquireLatestImage()){}catch(Exception ignored){}},queue);
         preview.resetMonitor(true);
         backgroundTake=true;
-        CaptureService.arm(this,controls.get(14)==1);
+        CaptureService.arm(this,controls.get(14)==1 && granted(Manifest.permission.RECORD_AUDIO));
+        runOnUiThread(()->getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
         Log.i("TurtleCam","Offscreen RAW output "+selected);
+    }
+    void backgroundFailure(Exception cause){
+        queue.post(()->{if(backgroundTake)fail(new IOException("Background service unavailable",cause));});
     }
     private void disarmBackground(){
         if(preview!=null)preview.resetMonitor(false);
         if(offscreen!=null){offscreen.close();offscreen=null;}
-        if(backgroundTake){backgroundTake=false;CaptureService.disarm(this);}
+        if(backgroundTake){
+            backgroundTake=false;
+            runOnUiThread(()->getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+            CaptureService.disarm(this);
+        }
     }
     private volatile int status;
     private int lostSinceFrame;
@@ -400,7 +427,11 @@ public final class Capture extends NativeActivity {
         if(list==null || index>=list.size())return;
         int old=controls.get(key),v=list.get(index);
         if(key==46 && controls.mode()==Profile.LOG && controls.get(73)>=1 && controls.get(73)<=3){warning="Color space fixed by transfer";return;}
-        if(key==72 && v!=Profile.LOG && v!=Profile.RAW && v!=Profile.VIDEO && v!=Profile.INTERVAL)controls.values.put(52,0);
+        if(key==52){
+            backgroundEnabled=v==1;
+            if(backgroundEnabled)runOnUiThread(this::explainBackground);
+        }
+        if(key==72 && v!=Profile.LOG && v!=Profile.RAW && v!=Profile.VIDEO && v!=Profile.INTERVAL){backgroundEnabled=false;controls.values.put(52,0);}
         if(key==44 && v==0){controls.values.put(61,0);controls.values.put(50,0);if(controls.get(45)==2)controls.values.put(45,0);}
         if(key==43 && v!=2 && v<6)controls.values.put(56,0);
         controls.values.put(key,v);
@@ -541,7 +572,7 @@ public final class Capture extends NativeActivity {
         report.finish(false);report=null;
     }
     private int benchMode,encoderMode;
-    private static final String SCREEN_MESSAGE="Preview off: screen-off capture is on";
+    private static final String SCREEN_MESSAGE="Background capture · press Power to turn off display or Home to leave";
     private int peakQueue;
     private String benchKey(){return "bench."+device.getId()+"."+encoderMode+"."+takeFps+"."+controls.get(45)+"."+controls.get(13)+"."+controls.get(49)+"."+controls.get(61)+"."+controls.get(71)+"."+controls.get(14);}
     private boolean userBenchmark;
@@ -712,6 +743,7 @@ public final class Capture extends NativeActivity {
     private Uri pending;
 
     private int videoSegment;
+    private JoinService.Take videoJoin,logJoin;
     private long videoStartMs,closedBytes;
     private int videoMbps(){
         long elapsed=SystemClock.elapsedRealtime()-videoStartMs;
@@ -750,7 +782,46 @@ public final class Capture extends NativeActivity {
     private Surface surface;
 
     private final Handler watchdog=new Handler(Looper.getMainLooper());
+    private boolean signalArmed;
+    private String signalCamera;
+    private void armSignal(){
+        signalArmed=true;
+        signalCamera=device.getId();
+    }
+    private void signalStop(){
+        if(!signalArmed)return;
+        signalArmed=false;
+        String id=signalCamera;
+        // Never put a flash request into an encoder or RAW session.
+        try{
+            if(device!=null && session!=null && active!=null && foreground && (status&255)==4
+                    && Boolean.TRUE.equals(characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))){
+                CaptureRequest.Builder pulse=device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                pulse.addTarget(surface);
+                pulse.set(CaptureRequest.FLASH_MODE,controls.get(24)==1?0:2);
+                session.captureBurst(Collections.nCopies(4,pulse.build()),null,queue);
+                Log.i("TurtleCam","Stop pulse requested");
+                return;
+            }
+        }catch(Exception e){Log.w("TurtleCam","Preview pulse unavailable",e);}
+        new Handler(Looper.getMainLooper()).postDelayed(()->{
+            CameraManager manager=getSystemService(CameraManager.class);
+            try{
+                manager.setTorchMode(id,true);
+                new Handler(Looper.getMainLooper()).postDelayed(()->{
+                    try{manager.setTorchMode(id,false);}catch(Exception e){Log.w("TurtleCam","Torch release",e);}
+                },160);
+            }catch(Exception e){
+                if(!foreground || isDestroyed())return;
+                View flash=new View(this);
+                flash.setBackgroundColor(0xaaffffff);
+                addContentView(flash,new FrameLayout.LayoutParams(-1,-1));
+                flash.postDelayed(()->{if(flash.getParent() instanceof ViewGroup)((ViewGroup)flash.getParent()).removeView(flash);},140);
+            }
+        },180);
+    }
     private synchronized void publish(int phase) {
+        if(phase==0 || phase==1 || phase==5 || phase==6)signalStop();
         if((status&255)!=phase){
             watchdog.removeCallbacksAndMessages(null);
             if(!isDestroyed() && (phase==2 || phase==4))watchdog.postDelayed(()->timeout(phase),8000);
@@ -891,6 +962,7 @@ public final class Capture extends NativeActivity {
     @Override public void onDestroy(){watchdog.removeCallbacksAndMessages(null);if(remoteLink!=null)remoteLink.close();queue.post(this::closeCamera);worker.quitSafely();super.onDestroy();}
     @Override public void onRequestPermissionsResult(int code,String[] p,int[] r){
         super.onRequestPermissionsResult(code,p,r);
+        if(code==21 && backgroundEnabled && granted(Manifest.permission.POST_NOTIFICATIONS))explainBackground();
         openIfReady();
     }
     private void openIfReady(){
@@ -997,7 +1069,7 @@ public final class Capture extends NativeActivity {
             controls.add(66,1,2,0);
             controls.add(35,1024,256,512,2048,4096,8192,0);
             if(!controls.choices.containsKey(54))controls.add(54,2,0,1);
-            controls.values.put(52,0);
+            controls.values.put(52,backgroundEnabled?1:0);
             controls.add(43,0,1,2,3,4,5,6,7);
             controls.add(57,0,1,2,3);
             controls.range(48,0,-18,12,1);
@@ -1201,7 +1273,7 @@ public final class Capture extends NativeActivity {
                         if(take)recorder.start();
                         repeat();
                         if(take){
-                            videoStartMs=SystemClock.elapsedRealtime();closedBytes=0;recording=true;queue.post(drainVideo);if(videoPilot)queue.postDelayed(completePilot,10000);if(!videoPilot && controls.get(42)==1)motion.start(Capture.this,takeStem);publish(3);
+                            videoStartMs=SystemClock.elapsedRealtime();closedBytes=0;recording=true;if(!videoPilot)armSignal();queue.post(drainVideo);if(videoPilot)queue.postDelayed(completePilot,10000);if(!videoPilot && controls.get(42)==1)motion.start(Capture.this,takeStem);publish(3);
                             if(intervalTarget!=null){nextSample=SystemClock.uptimeMillis();queue.post(sample);}
                         }
                         else {publish(saved?5:1);if(!saved)runHardwareCheck();}
@@ -1226,7 +1298,7 @@ public final class Capture extends NativeActivity {
         ContentValues row=new ContentValues();row.put(MediaStore.Video.Media.IS_PENDING,0);
         if(getContentResolver().update(uri,row,null,null)!=1)throw new IOException("Video segment publication failed");
     }
-    private java.io.FileDescriptor rotateVideo()throws Exception{
+    private java.io.FileDescriptor rotateVideo(long pts)throws Exception{
         closedBytes+=Math.max(0,fd.getStatSize());
         fd.close();fd=null;
         publishVideoSegment(pending);
@@ -1234,6 +1306,7 @@ public final class Capture extends NativeActivity {
         if(Environment.getExternalStorageDirectory().getUsableSpace()<reserve()+134217728L)
             throw new IOException("Storage reserve reached");
         pending=createVideoSegment(++videoSegment);
+        videoJoin.add(pending,pts);
         fd=getContentResolver().openFileDescriptor(pending,"rw");
         Log.i("TurtleCam","Video segment rollover "+videoSegment);
         return fd.getFileDescriptor();
@@ -1273,6 +1346,8 @@ public final class Capture extends NativeActivity {
             if(controls.get(52)==1)armBackground();
             takeStem="TurtleCam_"+System.currentTimeMillis();videoSegment=1;
             pending=createVideoSegment(videoSegment);
+            videoJoin=new JoinService.Take(takeStem+".mp4",false);
+            videoJoin.add(pending,0);
             fd=getContentResolver().openFileDescriptor(pending,"rw");
             recorder=new SurfaceVideo();
             boolean audio=controls.get(34)==0 && controls.get(14)==1 && granted(Manifest.permission.RECORD_AUDIO);
@@ -1337,6 +1412,7 @@ public final class Capture extends NativeActivity {
             queue.removeCallbacks(completePilot);
         queue.removeCallbacks(drainVideo);
             testVideo=pending;
+            videoJoin.finish(this,reserve(),ordinaryCount);
             if(segmentCheck){
                 segmentCheck=false;
                 Log.i("TurtleCam","Segment check finished segments="+videoSegment);
@@ -1451,6 +1527,7 @@ public final class Capture extends NativeActivity {
         if(!lockForTake(true))return;
         preview.resetMonitor(false);
         beginStats();
+        logJoin=null;
         publish(8);
         rawCount=rawSeconds=remainingSeconds=rawDropped=lostSinceFrame=0;
         warning="";
@@ -1516,7 +1593,9 @@ public final class Capture extends NativeActivity {
                     benchSeconds>0?benchFps:controls.get(11),encodedRate,transfer,(rotation+extraRotation())%360,rec709,controls.get(47),benchSeconds>0 && !userBenchmark?1:controls.get(53),controls.get(54),baked);
                 if(benchSeconds==0){
                     String original=file.getAsString(MediaStore.Downloads.DISPLAY_NAME);
-                    encoder.segments=part->{
+                    logJoin=new JoinService.Take(original.replace(".mp4","_full.mp4"),true);
+                    logJoin.add(rawUri,0);
+                    encoder.segments=(part,us)->{
                         publishRaw();
                         ContentValues next=new ContentValues();
                         next.put(MediaStore.Downloads.DISPLAY_NAME,original.replace(".mp4",String.format(Locale.ROOT,"_%03d.mp4",part)));
@@ -1526,6 +1605,7 @@ public final class Capture extends NativeActivity {
                         rawUri=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,next);
                         if(rawUri==null)throw new IOException("Cannot create next HEVC part");
                         rawFd=getContentResolver().openFileDescriptor(rawUri,"rw");
+                        logJoin.add(rawUri,us);
                         return rawFd.getFileDescriptor();
                     };
                 }
@@ -1707,6 +1787,7 @@ public final class Capture extends NativeActivity {
                             request.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,1);
                         Log.i("TurtleCam","RAW10="+packed+" cameraFps="+(benchSeconds>0?benchFps:controls.get(11))+" destinationFps="+requestedRate);
                         if(benchSeconds>0 && !userBenchmark)request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,new Range<>(benchFps,benchFps));
+                        if(continuous && benchSeconds==0)armSignal();
                         // A low laptop rate samples the sensor timeline; the camera runs at the selected camera rate.
                         s.setRepeatingRequest(request.build(),new CameraCaptureSession.CaptureCallback(){
                             @Override public void onCaptureCompleted(CameraCaptureSession cs,CaptureRequest req,TotalCaptureResult result){
@@ -1810,6 +1891,7 @@ public final class Capture extends NativeActivity {
         if(rawFd!=null)rawFd.getFileDescriptor().sync();
         Uri checkUri=checkNextLog && encoderMode==2 && isDebuggableBuild()?rawUri:null;
         publishRaw();
+        if(logJoin!=null){logJoin.finish(this,reserve(),rawCount);logJoin=null;}
         if(checkUri!=null){
             checkNextLog=false;
             int expected=rawCount;
