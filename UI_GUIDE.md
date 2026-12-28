@@ -46,7 +46,7 @@ For a new slider, add its numeric setting key to slider::supported. Exclude acti
 
 ## Rotation and input
 
-The activity requests fullSensor. The display listener updates the viewfinder rotation. GPUI uses two rows below 680 logical pixels wide. Key 52 enables background capture for the current launch. Key 75 enables the phone watchdog. Keys 77–82 select patterns by event, followed by vibration (83) and notification (84). Only video modes use these rows.
+The activity requests fullSensor while idle and LOCKED in capture phases 2, 3, 4 and 8. The display listener updates the viewfinder rotation. GPUI uses two rows below 680 logical pixels wide. Key 52 enables background capture for the current launch. Key 75 enables the phone watchdog. Keys 77–82 select patterns by event, followed by vibration (83) and notification (84). Only video modes use these rows.
 
 Key 76 is a three-choice Direct Log control. Values 0, 50 and 100 mean Off, Low and High. The live audio poll (−16) packs 15-bit left and right amplitudes at bits 0 and 15 and the stereo flag at bit 30. The original snapshot amplitude remains available to older laptop clients.
 

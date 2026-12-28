@@ -1,3 +1,7 @@
+# TurtleCam 0.1.3 rotation check
+
+The signed ARM64 release installed over 0.1.2 on the SM7635. Both paired 1080p24 takes reached Saved. Direct Log held landscape, recorded 374 frames with zero gaps and returned to portrait. Ordinary Video held portrait while Android proposed landscape and then portrait. It saved 406 frames with one estimated miss (83.304 ms maximum gap). Automatic rotation resumed in landscape. The camera process stayed alive. These checks used Android display state and recorder telemetry. No independent file decode or background rotation test was run.
+
 # TurtleCam 0.1.2 qualification
 
 ## Signed ARM64 release

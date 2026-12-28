@@ -1,5 +1,9 @@
 # TurtleCam changes
 
+## 0.1.3
+
+- Hold the activity and viewfinder orientation during startup, capture and saving. Restore sensor rotation when the session returns to idle or exits with an error.
+
 ## 0.1.2
 
 - Added the recording watchdog in a separate Android process, per-event flash patterns, interruption alerts and paired laptop heartbeat monitoring.

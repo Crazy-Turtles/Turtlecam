@@ -1,8 +1,8 @@
-# TurtleCam 0.1.2
+# TurtleCam 0.1.3
 
 <img src="cam_logo.jpeg" width="112" alt="TurtleCam">
 
-**[Download the signed APK](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.2/TurtleCam-0.1.2-arm64-v8a.apk)** · [Release notes and SHA-256](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.1.2) · [Test results](STATUS.md)
+**[Download the signed APK](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.3/TurtleCam-0.1.3-arm64-v8a.apk)** · [Release notes and SHA-256](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.1.3) · [Test results](STATUS.md)
 
 TurtleCam records ordinary video, Bayer RAW and 10-bit HEVC developed from the sensor on Android. Camera2 runs capture, Rust handles RAW processing and GPUI draws the controls.
 
@@ -20,7 +20,7 @@ Use an ARM64 phone with Android 13 or later. Open the APK, allow installation fr
 
 ## Before recording
 
-The screen rotates with the phone. Start in the intended orientation because the video track keeps the initial rotation. The audio meter shows green, amber and red peaks for L/R during stereo capture, or M on a mono route.
+Rotate the phone before pressing Record. The viewfinder and video keep that orientation through recording and saving. Automatic screen rotation resumes when the camera is ready. The audio meter shows green, amber and red peaks for L/R during stereo capture, or M on a mono route.
 
 Direct Log starts at 80 Mb/s or higher in bitrate modes. You can save a lower target independently of Video. Detail and exposure offset start at zero. With auto exposure and the record lock enabled, TurtleCam trades excess ISO for shutter time on manual-capable sensors. At 25 fps it targets 1/50 s, or 1/60 s under detected 60 Hz lighting. Bright scenes and sensor limits can change that choice. Unlocked auto exposure remains camera-controlled.
 
@@ -52,7 +52,7 @@ Use a new recovery path. The RAW tool stops at the first unreadable record and k
 
 ## Laptop recording
 
-Download [remote_capture.py](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.2/remote_capture.py) on a trusted computer with Python 3 and ADB on PATH or in ANDROID_HOME. Run `python remote_capture.py serve --serial SERIAL --manual-pair --output build/remote-captures`. Import the generated pairing file through **Pair laptop** in General Settings. Keep the token and local URL private. Open the dashboard, choose RAW Video, RAW10 and the paired laptop destination. Monitor traffic is separate from capture. The dashboard offers full RGBA preview and a lower-bandwidth 320 × 180 option.
+Download [remote_capture.py](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.3/remote_capture.py) on a trusted computer with Python 3 and ADB on PATH or in ANDROID_HOME. Run `python remote_capture.py serve --serial SERIAL --manual-pair --output build/remote-captures`. Import the generated pairing file through **Pair laptop** in General Settings. Keep the token and local URL private. Open the dashboard, choose RAW Video, RAW10 and the paired laptop destination. Monitor traffic is separate from capture. The dashboard offers full RGBA preview and a lower-bandwidth 320 × 180 option.
 
 ## Documentation
 

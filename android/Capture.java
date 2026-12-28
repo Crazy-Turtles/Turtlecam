@@ -851,10 +851,30 @@ public final class Capture extends NativeActivity {
     private static final long VIDEO_SEGMENT_BYTES=2L*1024*1024*1024;
     private Size size;
     private int rotation;
+    private volatile boolean orientationHeld;
+
+    // Keep the preview surface and muxer rotation stable through startup and drain.
+    private void holdOrientation(boolean hold){
+        if(orientationHeld==hold)return;
+        orientationHeld=hold;
+        runOnUiThread(()->{
+            if(isDestroyed() || isFinishing() || orientationHeld!=hold)return;
+            try{
+                setRequestedOrientation(hold?android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED:
+                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+                Log.i("TurtleCam","Take orientation held="+hold);
+            }catch(RuntimeException e){Log.w("TurtleCam","Orientation request rejected",e);}
+            if(!hold)queue.post(()->{
+                Display display=getDisplay();
+                if(display!=null)displayListener.onDisplayChanged(display.getDisplayId());
+            });
+        });
+    }
     private final android.hardware.display.DisplayManager.DisplayListener displayListener=new android.hardware.display.DisplayManager.DisplayListener(){
         public void onDisplayAdded(int id){}
         public void onDisplayRemoved(int id){}
         public void onDisplayChanged(int id){
+            if(orientationHeld)return;
             Display display=getDisplay();
             if(display==null || display.getDisplayId()!=id || characteristics==null)return;
             boolean front=Objects.equals(characteristics.get(CameraCharacteristics.LENS_FACING),CameraCharacteristics.LENS_FACING_FRONT);
@@ -994,6 +1014,7 @@ public final class Capture extends NativeActivity {
         }catch(Exception e){Log.w("TurtleCam","Preview pulse unavailable",e);return false;}
     }
     private synchronized void publish(int phase) {
+        holdOrientation(phase==2 || phase==3 || phase==4 || phase==8);
         if(phase==4 && signalArmed && (status&255)!=4){
             watchState=watchId+" saving "+lastSaved+" 12000";
             if(monitor!=null)monitor.send(RecordingWatch.SAVING);
