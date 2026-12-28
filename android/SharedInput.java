@@ -86,7 +86,8 @@ final class SharedInput implements AutoCloseable {
         }
         if(!glUnmapBuffer(GL_SHADER_STORAGE_BUFFER))throw new IOException("Invalid probe buffer");
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,buffer[0]);
-        present(display,0);
+        // Some encoders buffer the first IDR. Use distinct, nonzero timestamps.
+        for(int i=1;i<=3;i++)present(display,i*33333333L);
         glDeleteBuffers(1,buffer,0);
     }
     static void validate(MediaFormat encoded,byte[] au,int w,int h)throws Exception{

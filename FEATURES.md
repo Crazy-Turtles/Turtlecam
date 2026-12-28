@@ -6,30 +6,31 @@ The [tutorial comparison](TUTORIAL.md) covers the mode menu, Direct Log resoluti
 
 The development branch adds a RAW-derived monitor during Main10 capture, LUT output settings, local take browsing, Bayer samples and interval capture. See CHANGES.md for limits and outstanding work.
 
-The Android app is a development build. A working setting and a qualified production profile are different milestones. See [measurements](STATUS.md) and [operating instructions](FIELD_TEST.md).
+GitHub publishes signed ARM64 releases. Hardware support and sustained performance vary by camera, resolution and frame rate. See [measurements](STATUS.md) and [operating instructions](FIELD_TEST.md).
 
 | Requested control | Current implementation | Limits |
 | --- | --- | --- |
-| Full-page settings | Camera and video, exposure and lens, monitoring, audio, RAW and storage | Numeric choices sorted. Camera availability and current mode determine which rows appear |
-| Viewfinder | Crop-preserving axis correction plus rotation override | Verify physical motion on front and rear cameras. Rotation also changes file orientation hints |
+| Settings | Full-screen General Settings and individual camera panels | Available choices depend on lens and capture mode |
+| Viewfinder | Sensor-driven UI rotation, crop-preserving axis correction and viewfinder rotation override | Verify physical motion on front and rear cameras. Rotation also changes file orientation hints |
 | Camera selection | Camera2 IDs, rear first, persisted selection | Physical lenses hidden by a vendor may be unavailable |
 | Zoom | Camera2 zoom ratios in 0.1× increments with 1× RAW lock | Availability depends on lens and capture mode |
 | Grid | Thirds, center and quarters under Monitoring | Preview only |
 | LUTs | Warm print shader and custom 3D .cube up to 65, standalone 1D .cube, horizontal PNG strip and Hald PNG | Monitor LUT works alongside exposure assist. Experimental recording LUT for RAW-derived video |
 | Camera RAW | Burst with attempted DNG and continuous TR01 or TR10 | Full-resolution throughput can exceed storage speed |
-| RAW resolution | Full sensor or same-colour Bayer binning at half width and half height | Binning loses spatial detail. HEVC always uses half dimensions |
+| RAW resolution | Full or half dimensions, plus quarter on compatible packed RAW10 streams. Direct Log offers HD, half sensor, supported 3840-wide crops and native output where available | Binning loses spatial detail. Check [device measurements](STATUS.md) before selecting UHD |
 | Compression | Packed RAW10, selectable lossless TRB1 bit packing, and HEVC | Compression ratio depends on signal values. Frame-level fallback to packed data. Throughput under qualification |
-| Transfer and gamut | S-Log3 with BT.2020 or BT.709, HLG with BT.2020 | No PQ or S-Gamut3.Cine. S-Log3 needs manual transfer assignment in post |
+| Transfer and gamut | [21 transfer functions and 14 gamuts](COLOR.md), including PQ, S-Gamut3 and S-Gamut3.Cine | HLG and PQ use BT.2020. S-Log3 needs manual transfer assignment in post |
 | Bitrate | 8 to 400 Mb/s targets, including 120, 150, 200, 250, 300 and 400 | Actual VBR rate depends on scene and codec. The highest options are unqualified |
-| Overload | Stop and save, warn, or reduce RAW10 scale on the following take for a frame interval over 1.5 times the requested period | A full writer queue, severe thermal status or storage threshold stops a RAW take regardless of gap preference |
+| Overload | Stop and save, warn, or reduce RAW10 scale or Direct Log resolution for the next take when available | A full writer queue, severe thermal status or storage threshold stops a RAW take regardless of gap preference |
 | Motion | Gyroscope, accelerometer and gravity CSV with take name | Downloads media sidecar. No stabilization or external timecode sync |
 | Tint | Preview tint and independent green adjustment for S-Log3 and HLG | Native Bayer samples stay unchanged |
-| Edge enhancement | Camera2 off, fast or high quality when advertised | Applies to camera processing. No sharpening on sensor mosaic |
+| Edge enhancement | Camera2 edge modes on processed video. Direct Log has independent Detail and pre-curve noise reduction | Both leave Bayer files unchanged |
 | Free space | Configurable reserve from 256 MiB to 8 GiB presets and a custom MiB field, remaining-time estimate | Best effort. Filesystem failures and other apps can still consume space |
 | Display | General Settings → Recording → Background recording keeps the live view while visible and drains the camera stream after Home or lock. Dim separately blanks the view until tapped | Start in the foreground. Android may interrupt capture if permissions change or the process is killed |
 | Focus | Tap-to-focus, focus lock, continuous AF and manual diopter presets | Actual rear camera AF and remote lock tested. Tap gesture requires on-device touch validation |
-| Audio | Ordinary video audio, 48 kHz mono WAV alongside continuous Bayer or AAC in HEVC. Digital gain and peak meter for RAW video | No headphone monitoring. Device-specific latency, interruption and long-run drift need qualification |
+| Audio | 48 kHz stereo with mono fallback, WAV alongside continuous Bayer or AAC in video. Digital gain and colored peak meters | No headphone monitoring. Device-specific latency, interruption and long-run drift need qualification |
 | Metadata | Shot CSV with static CFA, black/white levels, color transforms, orientation, dynamic black/white levels and rolling shutter skew; lens shading when available, crop origin and optional motion CSV and GCSV | Missing results leave empty fields. No external timecode |
+| Watchdog | Separate phone process with flash, vibration and notification settings. Paired laptop heartbeat and audible alert | The camera may block torch requests. A system-wide app stop ends both phone processes |
 | Remote | Paired laptop dashboard and RAW receiver over ADB forward/reverse | Live uncompressed monitor stream, direct camera commands, RAW/WAV and metadata. No synchronized multicamera. Wi-Fi ADB link needs separate qualification |
 | Processing | CRC checking, recovery and unpacked Bayer export on desktop | No complete grading/render application, cloud media manager or calibrated camera profile |
 

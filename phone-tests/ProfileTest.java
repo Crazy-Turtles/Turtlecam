@@ -3,6 +3,13 @@ import java.util.Arrays;
 public final class ProfileTest {
     static void require(boolean valid){if(!valid)throw new AssertionError();}
     public static void main(String[] args){
+        require(Profile.autoShutter(25,1,5000000L,800,100,3200,1000,33333333)==20000000L);
+        require(Profile.autoShutter(25,0,5000000L,100,100,3200,1000,33333333)==5000000L);
+        require(Profile.autoShutter(25,2,5000000L,800,100,3200,1000,33333333)==16666666L);
+        require(Profile.autoShutter(25,1,30000000L,3200,100,3200,1000,33333333)==30000000L);
+        require(Profile.noise(1080,30)==50 && Profile.noise(2160,24)==0 && Profile.noise(1080,60)==0);
+        require(Profile.risk(Float.NaN,false,500,10)==0 && Profile.risk(.86f,false,500,10)==1);
+        require(Profile.risk(.2f,false,149,10)==2 && Profile.risk(.2f,true,100,10)==3);
         for(int i=0;i<9;i++){
             int[] migration=Profile.migrate(i+2,1,0,true);
             require(Arrays.equals(migration,new int[]{5,1,i}));

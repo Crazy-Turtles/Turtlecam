@@ -7,14 +7,17 @@ impl Deck {
         } else {
             self.engine.elapsed(self.clock.elapsed().as_millis() as u64)
         };
-        let mut meter = div().flex().gap(px(GAP / 2.)).items_end();
-        for i in 0..8 {
-            meter = meter.child(
-                div()
-                    .w(px(GAP / 2.))
-                    .h(px(GAP + i as f32 * 2.))
-                    .bg(rgb(if self.bars > i { ACCENT } else { DIM })),
-            );
+        let mut meter = div().flex().flex_col().justify_center();
+        let stereo = self.bars[2] == 1;
+        for channel in 0..if stereo {2} else {1} {
+            let label = if !stereo {"M"} else if channel==0 {"L"} else {"R"};
+            let mut row = div().flex().items_center().gap(px(1.)).text_size(px(SMALL))
+                .child(div().w(px(10.)).child(label));
+            for i in 0..14 {
+                let color = if self.bars[channel]<=i { METER_IDLE } else if i>=13 {RED} else if i>=11 {ACCENT} else {METER_GREEN};
+                row=row.child(div().w(px(3.)).h(px(7.)).bg(rgb(color)));
+            }
+            meter=meter.child(row);
         }
         let msg = if !self.notice.is_empty() {
             self.notice.clone()

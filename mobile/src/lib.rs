@@ -86,10 +86,9 @@ fn android_main(app: android_activity::AndroidApp) {
                                 }
                                 live = matches!(this.engine.phase, Phase::Raw | Phase::Recording);
                                 let amplitude = if live { exchange(-16).unwrap_or(0) } else { 0 };
-                                let bars = ((1. + (amplitude.max(1) as f32 / 32768.).log10() / 3.)
-                                    .clamp(0., 1.)
-                                    * 8.)
-                                    .ceil() as u8;
+                                let scale = |peak: u32| ((1. + (peak.max(1) as f32 / 32768.).log10() / 3.)
+                                    .clamp(0., 1.) * 14.).ceil() as u8;
+                                let bars = [scale(amplitude & 32767), scale((amplitude >> 15) & 32767), ((amplitude >> 30) & 1) as u8];
                                 if bars != this.bars {
                                     this.bars = bars;
                                     cx.notify();

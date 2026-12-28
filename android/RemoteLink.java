@@ -51,10 +51,11 @@ final class RemoteLink implements AutoCloseable {
                             break;
                         case "UI_CHECK":
                             out.println(capture.checkPanel(Integer.parseInt(args[1]))?"OK":"DENIED");break;
+                        case "WATCH":out.println(capture.heartbeat());break;
                         case "SNAP":out.println(capture.snapshot());break;
                         case "CMD":
                             int cmd=Integer.parseInt(args[1]);
-                            if(cmd<0 || (cmd>13 && cmd<1000) || (cmd>=7700 && cmd<100000) || cmd>300000){out.println("INVALID");break;}
+                            if(cmd<0 || (cmd>13 && cmd<1000) || (cmd>=8500 && cmd<100000) || cmd>300000){out.println("INVALID");break;}
                             capture.exchange(cmd);out.println("OK");break;
                         case "FOCUS":
                             int x=Integer.parseInt(args[1]),y=Integer.parseInt(args[2]);

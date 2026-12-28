@@ -66,6 +66,14 @@ pub enum Setting {
     Clip = 74,
     StopFlash = 75,
     Noise = 76,
+    NormalAlert = 77,
+    SpaceAlert = 78,
+    HeatAlert = 79,
+    FailureAlert = 80,
+    CrashAlert = 81,
+    FreezeAlert = 82,
+    WatchVibrate = 83,
+    WatchNotify = 84,
 }
 impl Setting {
     pub const ALL: &'static [Self] = &[
@@ -133,6 +141,14 @@ impl Setting {
         Self::Clip,
         Self::StopFlash,
         Self::Noise,
+        Self::NormalAlert,
+        Self::SpaceAlert,
+        Self::HeatAlert,
+        Self::FailureAlert,
+        Self::CrashAlert,
+        Self::FreezeAlert,
+        Self::WatchVibrate,
+        Self::WatchNotify,
     ];
     pub fn key(self) -> usize {
         self as usize
@@ -184,7 +200,16 @@ impl Setting {
             Self::Compression => Panel::General,
             Self::Destination => Panel::General,
             Self::SampleRate => Panel::General,
-            Self::Screen | Self::StopFlash => Panel::General,
+            Self::Screen
+            | Self::StopFlash
+            | Self::NormalAlert
+            | Self::SpaceAlert
+            | Self::HeatAlert
+            | Self::FailureAlert
+            | Self::CrashAlert
+            | Self::FreezeAlert
+            | Self::WatchVibrate
+            | Self::WatchNotify => Panel::General,
             Self::Quality => Panel::Rate,
             Self::Strength => Panel::Lut,
             Self::Bake => Panel::Lut,
@@ -237,7 +262,6 @@ impl Setting {
             14 | 15 | 48 if still || mode == 3 => "Silent capture mode",
             15 if raw => "RAW uses PCM",
             15 | 48 if v[14] == 0 => "Enable microphone",
-            48 if video => "Sensor recording only",
             34 if mode != 3 => "Time-lapse only",
             31 if mode != 2 => "Burst only",
             37 if !raw && !direct => "Continuous sensor video only",
@@ -250,7 +274,8 @@ impl Setting {
             67 if still => "Video modes only",
             68 if v[21] > 1 => "White balance preset is fixed",
             68 if v[64] > 0 => "Manual WB is fixed",
-            42 | 52 | 75 if still => "Video modes only",
+            77..=84 if v[75] == 0 => "Enable phone watchdog",
+            42 | 52 | 75..=84 if still => "Video modes only",
             _ if self.values(s).is_empty() => "Unavailable on this lens",
             _ if self.values(s).len() == 1 && k != 1 && k != 2 => "Only supported value",
             _ => return Ok(()),
@@ -258,7 +283,7 @@ impl Setting {
         Err(why)
     }
 }
-const TITLES: [&str; 77] = [
+const TITLES: [&str; 85] = [
     "",
     "ISO",
     "Shutter",
@@ -334,8 +359,16 @@ const TITLES: [&str; 77] = [
     "Mode",
     "Transfer Function",
     "Clipping warning",
-    "Flash when recording stops",
+    "Phone watchdog",
     "Noise reduction",
+    "Normal stop",
+    "Storage limit",
+    "Severe heat",
+    "Recording failure",
+    "Camera process lost",
+    "Recording freeze",
+    "Vibrate on interruption",
+    "Post alert notification",
 ];
 pub fn name(k: usize, v: i32) -> String {
     let choice = |s: &[&str]| s.get(v as usize).unwrap_or(&"Auto").to_string();
@@ -395,8 +428,11 @@ pub fn name(k: usize, v: i32) -> String {
         19 => choice(&["Off", "2.39:1", "1.85:1", "Square"]),
         20 => choice(&["Sensor", "180°", "90°", "270°"]),
         35 if v == 0 => "Custom MiB…".into(),
+        77..=82 => choice(&["Off", "One flash", "Three flashes", "Repeat · 1 min"]),
+        75 | 83 | 84 => choice(&["Off", "On"]),
         76 if v == 0 => "Off".into(),
-        76 => format!("{v}%"),
+        76 if v == 50 => "Low".into(),
+        76 => "High".into(),
         67..=69 => choice(&["Off", "On"]),
         70 if v == 0 => "1 second".into(),
         70 => format!("{v} frames"),

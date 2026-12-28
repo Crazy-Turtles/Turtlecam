@@ -1,8 +1,8 @@
-# TurtleCam 0.1.1
+# TurtleCam 0.1.2
 
 <img src="cam_logo.jpeg" width="112" alt="TurtleCam">
 
-**[Download the signed APK](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.1/TurtleCam-0.1.1-arm64-v8a.apk)** · [Release notes and SHA-256](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.1.1) · [Test results](STATUS.md)
+**[Download the signed APK](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.2/TurtleCam-0.1.2-arm64-v8a.apk)** · [Release notes and SHA-256](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.1.2) · [Test results](STATUS.md)
 
 TurtleCam records ordinary video, Bayer RAW and 10-bit HEVC developed from the sensor on Android. Camera2 runs capture, Rust handles RAW processing and GPUI draws the controls.
 
@@ -15,8 +15,26 @@ Use an ARM64 phone with Android 13 or later. Open the APK, allow installation fr
 1. Choose **Video** for processed camera footage, **RAW Video** for Bayer files, or **Direct Log Video** for HEVC Main10. Hardware support varies per lens.
 2. Select lens, resolution and frame rate. In General Settings choose the storage reserve, record locks and background behavior. Run the 10-second preflight before using a new configuration.
 3. For Direct Log, open Color and select the transfer first. Choose **S-Log3 → Sony S-Gamut3** for the non-Cine primaries or **ARRI LogC3 · EI 800 → ARRI Wide Gamut 3**. See [all 14 spaces, 21 transfers and Resolve setup](COLOR.md).
-4. Noise reduction defaults to off and affects the Direct Log monitor and encoded output. RAW files retain their Bayer samples. A baked LUT changes file pixels. A monitor LUT only changes the display.
+4. In Direct Log, **Color → Noise reduction** offers Off, Low and High. Low is the initial setting for 720p and 1080p through 30 fps. Other sizes start at Off. A saved selection takes priority. The edge-aware filter acts on same-color sensor samples before the curve and LUT. RAW files retain their Bayer samples. A baked LUT changes file pixels. A monitor LUT only changes the display.
 5. Record a short take and inspect the saved file. Video goes to Movies/TurtleCam. Direct Log and RAW go to Download/TurtleCam. Keep metadata, audio and motion sidecars with the take.
+
+## Before recording
+
+The screen rotates with the phone. Start in the intended orientation because the video track keeps the initial rotation. The audio meter shows green, amber and red peaks for L/R during stereo capture, or M on a mono route.
+
+Direct Log starts at 80 Mb/s or higher in bitrate modes. You can save a lower target independently of Video. Detail and exposure offset start at zero. With auto exposure and the record lock enabled, TurtleCam trades excess ISO for shutter time on manual-capable sensors. At 25 fps it targets 1/50 s, or 1/60 s under detected 60 Hz lighting. Bright scenes and sensor limits can change that choice. Unlocked auto exposure remains camera-controlled.
+
+If heat, space or past frame loss triggers a warning, lower the load or tap REC again within eight seconds to accept the risk. Severe heat and the storage reserve still block recording. The estimate uses the selected bitrate, 200 Mb/s for CQ or uncompressed Bayer throughput. A successful short pilot cannot predict a long take.
+
+**On Snapdragon SM7635**, start with Direct Log 1080p24. UHD 24 fps Direct Log dropped frames in testing. Use ordinary Video with HEVC at 80 Mb/s for UHD, or test 15 fps in Direct Log first. With **Step down next take**, a lossy Direct Log run can select 1080p or 720p after the file closes. The current clip keeps its original resolution.
+
+## Recording alerts
+
+Open **General Settings → Phone watchdog**. A separate process in this APK watches video takes. By default a normal stop requests one flash. Storage, severe heat and recording faults request three. Camera process loss and stalled progress request groups of three every four seconds for a minute. Each event can be set to Off, one, three or repeat. Vibration and alert notifications apply to enabled interruptions. Allow notifications for the Silence action.
+
+For a second alert, run the paired laptop server below, even when saving on the phone. The dashboard watches saved frames and warns if contact is lost for four seconds during an observed take. Keep the computer awake. Use **Silence laptop** or launch with `--silent-watch` for visual alerts only. Update the laptop script alongside the APK for stereo WAV and watchdog support.
+
+The flash can be unavailable while a stalled camera owns it. Android may suppress vibration or notifications. Force-stopping the whole app, losing power or terminating both processes defeats the local watchdog. The laptop must have seen the take start. Test alerts before relying on them.
 
 ## Recovery
 
@@ -34,7 +52,7 @@ Use a new recovery path. The RAW tool stops at the first unreadable record and k
 
 ## Laptop recording
 
-Connect a trusted computer through ADB. Run `python remote_capture.py serve --serial SERIAL --manual-pair --output build/remote-captures`. Import the generated pairing file through **Pair laptop** in General Settings. Keep the token and local URL private. Open the dashboard, choose RAW Video, RAW10 and the paired laptop destination. Monitor traffic is separate from capture. The dashboard offers full RGBA preview and a lower-bandwidth 320 × 180 option.
+Download [remote_capture.py](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.2/remote_capture.py) on a trusted computer with Python 3 and ADB on PATH or in ANDROID_HOME. Run `python remote_capture.py serve --serial SERIAL --manual-pair --output build/remote-captures`. Import the generated pairing file through **Pair laptop** in General Settings. Keep the token and local URL private. Open the dashboard, choose RAW Video, RAW10 and the paired laptop destination. Monitor traffic is separate from capture. The dashboard offers full RGBA preview and a lower-bandwidth 320 × 180 option.
 
 ## Documentation
 

@@ -80,7 +80,9 @@ final class RawEncoder implements AutoCloseable {
     private int monitorBuffer,outputBuffer;
     // Keep readback one dispatch behind the sensor. Never map a buffer still bound
     // for the next dispatch, including the small preview buffer.
-    private int spareOutput,spareMonitor;
+    private int spareOutput,spareMonitor,transferBuffer;
+    private ExecutorService feeder;
+    private Future<?> transferJob;
     private long queuedTimestamp,monitorFence;
     private int allocateOutput(int size){
         int[] id=new int[1];
@@ -171,24 +173,28 @@ final class RawEncoder implements AutoCloseable {
         "vec3 rgb=ccm*vec3(b.x,.5*(b.y+b.z),b.w);"+
         "vec3 v=max(destination*rgb*exposureScale,vec3(0.));" +
         "vec3 result=clamp(vec3(curve(v.r),curve(v.g),curve(v.b)),0.,1.);if(bake==1){vec3 coord=(clamp((result-lutMin)/(lutMax-lutMin),0.,1.)*(lutSize-1.)+.5)/lutSize;result=mix(result,texture(bakedLut,coord).rgb,lutAmount);}return result;}"+
-        "vec3 sampleRgb(ivec2 xy){ivec2 p=xy*2;"+
+        // Separable range-weighted pairs on the same CFA phase before WB and transfer.
+        // Leave highlights alone, including the sensor clipping mask.
+        "void pairNR(inout vec4 a,inout vec4 b){vec4 d=b-a;"+
+        "vec4 w=(1.-smoothstep(vec4(.006*white),vec4(.04*white),abs(d)))*(1.-step(vec4(.97*white),max(a,b)));"+
+        "vec4 delta=(.5*noiseMix)*w*d;a+=delta;b-=delta;}"+
+        "vec4 rowNR(vec4 v){vec4 u=v.zwxy;pairNR(v,u);return v;}"+
+        "vec4 rawCell(ivec2 xy,out ivec2 p){p=xy*2;"+
         "vec4 t=vec4(0.);if(nativeCrop==2){ivec2 cells=textureSize(mosaic,0)/2;ivec2 dest=ivec2(width,height);float scale=min(float(cells.x)/float(width),float(cells.y)/float(height));p=2*ivec2(floor((vec2(cells)-vec2(dest)*scale)*.5+(vec2(xy)+.5)*scale));}"+
         "t=vec4(texelFetch(mosaic,p,0).r,texelFetch(mosaic,p+ivec2(1,0),0).r,texelFetch(mosaic,p+ivec2(0,1),0).r,texelFetch(mosaic,p+ivec2(1,1),0).r);"+
-        "return develop(p,t);}"+
+        "return t;}"+
         "uint pack10(vec2 x){uvec2 u=uvec2(clamp(round(x),0.,1023.));return (u.x<<6)|(u.y<<22);}"+
         "float lum(vec3 c){return dot(c,out709==1?vec3(.2126,.7152,.0722):vec3(.2627,.678,.0593));}"+
         "void main(){ivec2 q=ivec2(gl_GlobalInvocationID.xy)*2;if(q.x>=width||q.y>=height)return;"+
         "sensorFlag=0.;vec3 a,b,c,d;if(nativeCrop==1){ivec2 p=q+(textureSize(mosaic,0)-ivec2(width,height))/2;"+
         "vec4 r0=lineAt(p-ivec2(0,1)),r1=lineAt(p),r2=lineAt(p+ivec2(0,1)),r3=lineAt(p+ivec2(0,2));"+
+        "if(noiseMix>0.){r0=rowNR(r0);r1=rowNR(r1);r2=rowNR(r2);r3=rowNR(r3);pairNR(r0,r2);pairNR(r1,r3);}"+
         "vec4 odd=(r0+r2)*.5,even=(r1+r3)*.5;"+
         "a=develop(p,leftPair(r1,odd));b=develop(p+ivec2(1,0),rightPair(r1,odd));"+
         "c=develop(p+ivec2(0,1),leftPair(even,r2));d=develop(p+ivec2(1,1),rightPair(even,r2));}"+
-        "else{a=sampleRgb(q);b=sampleRgb(q+ivec2(1,0));c=sampleRgb(q+ivec2(0,1));d=sampleRgb(q+ivec2(1,1));}"+
-        // Smooth low-contrast differences within the existing 4:2:0 footprint.
-        // Fade to zero at edges. No additional image reads or change to the sensor mask.
-        "if(noiseMix>0.){vec3 avg=(a+b+c+d)*.25;vec3 span=max(max(a,b),max(c,d))-min(min(a,b),min(c,d));"+
-        "float k=noiseMix*(1.-smoothstep(.012,.085,max(max(span.r,span.g),span.b)));"+
-        "a=mix(a,avg,k);b=mix(b,avg,k);c=mix(c,avg,k);d=mix(d,avg,k);}"+
+        "else{ivec2 p0,p1,p2,p3;vec4 x=rawCell(q,p0),y=rawCell(q+ivec2(1,0),p1),z=rawCell(q+ivec2(0,1),p2),w=rawCell(q+ivec2(1,1),p3);"+
+        "if(noiseMix>0.){pairNR(x,y);pairNR(z,w);pairNR(x,z);pairNR(y,w);}"+
+        "a=develop(p0,x);b=develop(p1,y);c=develop(p2,z);d=develop(p3,w);}"+
         "if(sharpen>0.){vec3 avg=(a+b+c+d)*.25;vec3 k=vec3(.2126,.7152,.0722)*sharpen;a+=dot(a-avg,k);b+=dot(b-avg,k);c+=dot(c-avg,k);d+=dot(d-avg,k);}"+
         "if((q.x%4)==0 && (q.y%4)==0 && q.x/4<width/4 && q.y/4<height/4)monitorPixels[(q.y/4)*(width/4)+q.x/4]=packUnorm4x8(vec4(a,sensorFlag));"+
         "vec3 m=.25*(a+b+c+d);vec2 uv=(m.br-lum(m))/(out709==1?vec2(1.8556,1.5748):vec2(1.8814,1.4746));"+
@@ -210,7 +216,7 @@ final class RawEncoder implements AutoCloseable {
         byte[] accessUnit=null;
         MediaCodec.BufferInfo sample=new MediaCodec.BufferInfo();
         while(android.os.SystemClock.elapsedRealtime()<deadline){
-            if(!sentEnd && (accessUnit!=null || android.os.SystemClock.elapsedRealtime()-start>=120)){
+            if(!sentEnd && (accessUnit!=null || android.os.SystemClock.elapsedRealtime()-start>=350)){
                 codec.signalEndOfInputStream();
                 sentEnd=true;
             }
@@ -222,7 +228,7 @@ final class RawEncoder implements AutoCloseable {
                 if(transfer==1 || transfer==2)require(format.getInteger(MediaFormat.KEY_COLOR_TRANSFER,0)==
                     (transfer==1?MediaFormat.COLOR_TRANSFER_HLG:MediaFormat.COLOR_TRANSFER_ST2084),"Probe HDR transfer rejected");
             }else if(index>=0){
-                if(sample.size>0 && (sample.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
+                if(accessUnit==null && sample.size>0 && (sample.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0 && (sample.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
                     accessUnit=new byte[sample.size];
                     codec.getOutputBuffer(index).get(accessUnit);
                 }
@@ -323,6 +329,8 @@ final class RawEncoder implements AutoCloseable {
         f.setInteger(MediaFormat.KEY_COLOR_RANGE,tag>0 && tag<4?MediaFormat.COLOR_RANGE_LIMITED:MediaFormat.COLOR_RANGE_FULL);
         f.setInteger(MediaFormat.KEY_COLOR_TRANSFER,tag==1?MediaFormat.COLOR_TRANSFER_HLG:tag==2?MediaFormat.COLOR_TRANSFER_ST2084:tag==4?MediaFormat.COLOR_TRANSFER_LINEAR:MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
         f.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
+        f.setInteger(MediaFormat.KEY_PRIORITY,0);
+        f.setFloat(MediaFormat.KEY_OPERATING_RATE,(float)fps);
         if(bitrateMode!=0)f.setInteger(MediaFormat.KEY_BIT_RATE,mbps*1000000);
         f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,keyFrames==0?1f:keyFrames/(float)fps);
         String name=outputCodec(outputWidth(directHeight,w),outputHeight(directHeight,h),fps,bitrateMode==0?0:mbps);
@@ -385,7 +393,24 @@ final class RawEncoder implements AutoCloseable {
             codec.start();
         }
         program=glCreateProgram();
-        glAttachShader(program,shader(GL_COMPUTE_SHADER,FRAG));
+        // Fix take-invariant branches at compile time. Uniform-only switching across
+        // all 21 curves leaves some mobile drivers with a very large inner loop.
+        int sampling=directHeight==720 || directHeight==1080?2:directHeight>0?1:0;
+        String source=FRAG.replace("nativeCrop==",sampling+"==")
+            .replace("noiseMix>0.",denoise==0?"false":"true")
+            .replace("sharpen>0.",sharpness==0?"false":"true")
+            .replace("recover==1",recover?"true":"false")
+            .replace("bake==1",bakedSpace<0?"false":"true")
+            .replace("t[cfa", "t["+cfa);
+        if(allowShared || directHeight!=0)source=source.replace("hdr==",curve+"==");
+        if(sampling==1 && w-width>=4 && h-height>=4)
+            source=source.replace("clamp(p,p&ivec2(1),hi-((hi-p)&ivec2(1)))","p");
+        if(sampling!=0){
+            int used=sampling==1?height:(int)Math.ceil(Math.min(h,(double)w*height/width));
+            // Include the demosaic halo. Keep the full texture for shading coordinates.
+            skipRows=Math.max(0,((h-used)/2-2)&~1);
+        }
+        glAttachShader(program,shader(GL_COMPUTE_SHADER,source));
         glLinkProgram(program);glGetProgramiv(program,GL_LINK_STATUS,tmp,0);
         require(tmp[0]!=0,glGetProgramInfoLog(program));
         glUseProgram(program);
@@ -409,6 +434,17 @@ final class RawEncoder implements AutoCloseable {
         glBufferData(GL_SHADER_STORAGE_BUFFER,(width/4)*(height/4)*4,null,GL_STREAM_READ);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,monitorBuffer);
         spareOutput=shared==null?allocateOutput(bytes):outputBuffer;
+        // A third output lets the copy-only path overlap the large 4K CPU transfer
+        // with the next dispatch. One mapped buffer and one transfer at a time.
+        if(shared==null && width>=3840){
+            require(glGetError()==GL_NO_ERROR,"GPU output allocation failed");
+            transferBuffer=allocateOutput(bytes);
+            if(glGetError()==GL_NO_ERROR && transferBuffer!=0)
+                feeder=Executors.newSingleThreadExecutor(task->new Thread(()->{
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+                    task.run();
+                },"P010Feed"));
+        }
         spareMonitor=allocateOutput(width/4*(height/4)*4);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER,outputBuffer);
         glUniform1i(loc("nativeCrop"),directHeight==720 || directHeight==1080?2:directHeight>0?1:0);glUniform1i(loc("height"),height);glUniform1i(loc("cfa"),cfa);
@@ -416,7 +452,7 @@ final class RawEncoder implements AutoCloseable {
         glUniformMatrix3fv(loc("destination"),1,false,GAMUTS[rec709?1:gamut],0);
         glUniform1i(loc("shading"),2);
         glUniform1i(loc("recover"),recover?1:0);
-        glUniform1f(loc("noiseMix"),denoise*.01f);
+        glUniform1f(loc("noiseMix"),denoise*.0085f);
         glUniform1f(loc("sharpen"),sharpness*.12f);
         glUniform1f(loc("exposureScale"),1<<stops);
         glUniform1i(loc("out709"),(bakedSpace<0?rec709:bakedSpace==3)?1:0);glUniform1i(loc("outCurve"),tag);
@@ -492,15 +528,16 @@ final class RawEncoder implements AutoCloseable {
         Job(Image i,TotalCaptureResult m,long t){image=i;meta=m;time=t;}
     }
     private final ArrayBlockingQueue<Job> jobs;
-    RawEncoder(boolean extraBuffering){
+    RawEncoder(){
         // Full-sensor startup and restoring the preview can briefly stall
         // the GPU. Keep two extra slots within the existing six-image limit.
-        jobs=new ArrayBlockingQueue<>(extraBuffering?4:2);
+        jobs=new ArrayBlockingQueue<>(4);
     }
     private final AtomicReference<Throwable> error=new AtomicReference<>();
     private volatile boolean ending,gpuFinished,abort;
     private Thread gpu,muxWorker;
     private int peakQueue;
+    int queuePeak(){return peakQueue;}
     private void checkWorkers()throws IOException{
         Throwable t=error.get();
         if(t!=null)throw new IOException("HEVC pipeline: "+t.getMessage(),t);
@@ -520,6 +557,8 @@ final class RawEncoder implements AutoCloseable {
                 if(!abort && queuedTimestamp>0)sendPending();
             }catch(Throwable failure){error.compareAndSet(null,failure);}
             finally{
+                try{completeTransfer();}catch(Throwable e){error.compareAndSet(null,e);}
+                if(feeder!=null)feeder.shutdown();
                 Job job;
                 while((job=jobs.poll())!=null)job.image.close();
                 eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
@@ -551,11 +590,13 @@ final class RawEncoder implements AutoCloseable {
     boolean submit(Image image,TotalCaptureResult meta,long sensorNs)throws Exception{
         checkWorkers();
         long start=android.os.SystemClock.elapsedRealtimeNanos();
-        if(!jobs.offer(new Job(image,meta,sensorNs),8,TimeUnit.MILLISECONDS))return false;
+        if(!jobs.offer(new Job(image,meta,sensorNs),Math.max(8,500/rate),TimeUnit.MILLISECONDS))return false;
         trace.waitNs=Math.max(trace.waitNs,android.os.SystemClock.elapsedRealtimeNanos()-start);
         peakQueue=Math.max(peakQueue,jobs.size());
         return true;
     }
+    private int skipRows;
+    private long uploadNs,queueNs,mapNs,copyNs;
     private void process(Image image,TotalCaptureResult meta,long sensorNs)throws Exception{
         updateShading(meta);
         float[] levels=meta.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
@@ -571,8 +612,12 @@ final class RawEncoder implements AutoCloseable {
         float a=gains.getGreenEven()*greenScale,b=gains.getGreenOdd()*greenScale;
         glUniform4f(loc("gain"),gains.getRed(),cfa<2?a:b,cfa<2?b:a,gains.getBlue());
         Image.Plane plane=image.getPlanes()[0];
+        long uploadStart=System.nanoTime();
+        java.nio.ByteBuffer pixels=plane.getBuffer();
+        pixels.position(pixels.position()+skipRows*plane.getRowStride());
         glPixelStorei(GL_UNPACK_ROW_LENGTH,plane.getRowStride()/2);
-        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,image.getWidth(),image.getHeight(),GL_RED_INTEGER,GL_UNSIGNED_SHORT,plane.getBuffer());
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,skipRows,image.getWidth(),image.getHeight()-2*skipRows,GL_RED_INTEGER,GL_UNSIGNED_SHORT,pixels);
+        uploadNs+=System.nanoTime()-uploadStart;
         glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
 
         image.close();
@@ -604,8 +649,38 @@ final class RawEncoder implements AutoCloseable {
         queuedTimestamp=sensorNs;
     }
     private void sendPending()throws Exception{
+        completeTransfer();
         glBindBuffer(GL_SHADER_STORAGE_BUFFER,outputBuffer);
-        int slot=codec.dequeueInputBuffer(200000);
+        long acquired=System.nanoTime();
+        java.nio.ByteBuffer mapped=(java.nio.ByteBuffer)glMapBufferRange(GL_SHADER_STORAGE_BUFFER,0,bytes,GL_MAP_READ_BIT);
+        require(mapped!=null,"P010 readback failed");
+        mapNs+=System.nanoTime()-acquired;
+        long pts=queuedTimestamp;
+        if(feeder!=null){
+            transferJob=feeder.submit(()->{feedCodec(mapped,pts);return null;});
+            int free=transferBuffer;transferBuffer=outputBuffer;outputBuffer=free;
+        }else{
+            try{feedCodec(mapped,pts);}finally{glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);}
+        }
+        queuedTimestamp=0;
+        updateMonitor();
+    }
+    private void completeTransfer()throws Exception{
+        if(transferJob==null)return;
+        boolean interrupted=false;
+        try{
+            for(;;)try{transferJob.get();break;}catch(InterruptedException wait){interrupted=true;}
+        }
+        finally{
+            if(interrupted)Thread.currentThread().interrupt();
+            transferJob=null;
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER,transferBuffer);
+            require(glUnmapBuffer(GL_SHADER_STORAGE_BUFFER),"Invalid encoder transfer");
+        }
+    }
+    private void feedCodec(java.nio.ByteBuffer mapped,long pts)throws Exception{
+        long begin=System.nanoTime();
+        int slot=codec.dequeueInputBuffer(1000000);
         require(slot>=0,"Encoder input stalled");
         Image layout=codec.getInputImage(slot);
         if(layout!=null){
@@ -617,15 +692,13 @@ final class RawEncoder implements AutoCloseable {
         }
         java.nio.ByteBuffer dest=codec.getInputBuffer(slot);
         require(dest.capacity()>=bytes,"P010 input too small "+dest.capacity()+" vs "+bytes);
-        java.nio.ByteBuffer mapped=(java.nio.ByteBuffer)glMapBufferRange(GL_SHADER_STORAGE_BUFFER,0,bytes,GL_MAP_READ_BIT);
-        require(mapped!=null,"P010 readback failed");
-        try{dest.clear();dest.put(mapped);}finally{glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);}
-        updateMonitor();
-        last=queuedTimestamp;
+        long ready=System.nanoTime();queueNs+=ready-begin;
+        dest.clear();dest.put(mapped);
+        copyNs+=System.nanoTime()-ready;
+        last=pts;
         if(first<0)first=last;
         // Feed audio up to emitted video PTS so packets cannot race past rollover.
         codec.queueInputBuffer(slot,0,bytes,(last-first)/1000,0);
-        queuedTimestamp=0;
     }
     private void drain(boolean eos)throws Exception{
         long deadline=android.os.SystemClock.elapsedRealtime()+5000;
@@ -686,12 +759,15 @@ final class RawEncoder implements AutoCloseable {
         checkWorkers();
         require(frames>0,"No HEVC frames");
         mux.stop();mux.release();mux=null;
+        double unit=Math.max(1,frames)*1e6;
+        Log.i("TurtleCam","GPU ms/frame upload="+uploadNs/unit+" input="+queueNs/unit+" map="+mapNs/unit+" copy="+copyNs/unit);
         Log.i("TurtleCam","HEVC finalized frames="+frames+" expected="+expected+" queuePeak="+peakQueue);
         return frames==expected;
     }
     public void close(){
         try{joinWorkers();}catch(InterruptedException e){Thread.currentThread().interrupt();}
         if(shared!=null){shared.close();shared=null;}
+        if(feeder!=null)feeder.shutdown();
         if(monitor!=null){monitor.resetMonitor();monitor=null;}
         if(audio!=null)audio.close();
         if(display!=null && display!=EGL_NO_DISPLAY){

@@ -1,5 +1,13 @@
 # TurtleCam changes
 
+## 0.1.2
+
+- Added the recording watchdog in a separate Android process, per-event flash patterns, interruption alerts and paired laptop heartbeat monitoring.
+- Added sensor-driven rotation, colored L/R meters, 48 kHz stereo with mono fallback and ordinary video microphone gain. Updated the laptop WAV receiver and Android audio duration check.
+- Moved Direct Log noise reduction ahead of color processing. Off, Low and High replace the percentage slider. Detail and exposure offset default to zero. Direct Log gets an independent bitrate preference and starts at 80 Mb/s or higher.
+- Added shutter preference when locking automatic exposure, pre-take warnings and a next-take resolution fallback. Optimized cropped uploads and GPU queue handling. Large P010 fallback transfers can overlap the next frame.
+- See [measurements and limitations](STATUS.md) before choosing 4K Direct Log.
+
 ## 0.1.1
 
 - Added Sony S-Gamut3 separately from S-Gamut3.Cine, plus Panasonic V-Gamut, REDWideGamutRGB, Canon Cinema Gamut and Blackmagic Wide Gamut. Saved IDs remain stable.

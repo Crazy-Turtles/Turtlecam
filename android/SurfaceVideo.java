@@ -16,7 +16,8 @@ final class SurfaceVideo implements AutoCloseable {
     private volatile SyncAudio audio;
     private Surface input;
     private final MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
-    private int video=-1,fps,angle,kbps;
+    private int video=-1,fps,angle,kbps,gain;
+    private long maxGapUs,missed;
     private long first=-1,last,origin,bytes,limit,frames;
     private boolean convert25,interval,requested,started;
     private Next next;
@@ -24,17 +25,21 @@ final class SurfaceVideo implements AutoCloseable {
     int meter(){SyncAudio a=audio;return a==null?0:a.meter();}
     int getMaxAmplitude(){SyncAudio a=audio;return a==null?0:a.peak();}
     long frames(){return frames;}
+    int drops(){return (int)missed;}
+    int seconds(){return (int)(Math.max(0,last)/1000000L);}
     void prepare(Controls controls,int width,int rotation,FileDescriptor fd,boolean mic,long max,Next rotate)throws Exception{
         fps=controls.get(11);convert25=fps==25 && controls.convert25;
         angle=rotation;
         limit=max;
         next=rotate;
         interval=controls.get(34)>0;
-        kbps=controls.get(15);
+        kbps=controls.get(15);gain=controls.get(48);
         String mime=controls.get(12)==1?"video/hevc":"video/avc";
         MediaFormat format=MediaFormat.createVideoFormat(mime,width,controls.get(10));
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
+        format.setInteger(MediaFormat.KEY_PRIORITY,0);
+        format.setFloat(MediaFormat.KEY_OPERATING_RATE,(float)fps);
         format.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,controls.get(70)==0?1f:controls.get(70)/(float)controls.get(11));
         format.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);
         int mode=controls.get(66);
@@ -69,7 +74,7 @@ final class SurfaceVideo implements AutoCloseable {
     }
     void start()throws Exception{
         codec.start();
-        if(audio!=null)audio.start(kbps,null,0);
+        if(audio!=null)audio.start(kbps,null,gain);
     }
     private void begin(long pts){
         mux.setOrientationHint(angle);
@@ -93,6 +98,10 @@ final class SurfaceVideo implements AutoCloseable {
         long pts=interval?frames*1000000L/fps:info.presentationTimeUs-first;
         if(convert25 && !interval)pts=Math.max(frames==0?0:last+40000,Profile.slot25(0,pts*1000)/1000);
         if(frames>0 && pts<=last)throw new IOException("Video timestamp reversal");
+        if(frames>0 && !interval){
+            maxGapUs=Math.max(maxGapUs,pts-last);
+            missed+=Math.max(0,Math.round((pts-last)*fps/1e6)-1);
+        }
         if(audio!=null)audio.pump(first*1000,(first+pts)*1000,false);
         if(requested && (info.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0){
             finishPart();
@@ -136,7 +145,7 @@ final class SurfaceVideo implements AutoCloseable {
         if(frames==0)return;
         if(audio!=null)audio.pump(first*1000,(first+last+1000000/fps)*1000,true);
         finishPart();
-        android.util.Log.i("TurtleCam","Ordinary frames="+frames+" durationUs="+last);
+        android.util.Log.i("TurtleCam","Ordinary frames="+frames+" durationUs="+last+" maxGapUs="+maxGapUs+" estimatedDrops="+missed);
     }
     void release(){close();}
     @Override public void close(){

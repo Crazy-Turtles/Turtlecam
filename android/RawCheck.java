@@ -24,6 +24,7 @@ final class RawCheck {
             decoder=MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
             decoder.configure(f,null,null,0);decoder.start();
             MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+            int frameBytes=f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)*2;
             long last=-1,frames=0,peakAt=0,first=-1;
             int peak=0;
             boolean eos=false;
@@ -50,10 +51,10 @@ final class RawCheck {
                     ByteBuffer data=decoder.getOutputBuffer(j).order(ByteOrder.LITTLE_ENDIAN);
                     for(int i=0;i<info.size;i+=2){
                         int value=Math.abs((int)data.getShort(info.offset+i));
-                        if(value>peak){peak=value;peakAt=frames+i/2;}
+                        if(value>peak){peak=value;peakAt=frames+i/frameBytes;}
                     }
                 }
-                frames+=info.size/2;
+                frames+=info.size/frameBytes;
                 decoder.releaseOutputBuffer(j,false);
                 if((info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0)break;
             }

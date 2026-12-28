@@ -1,4 +1,5 @@
 import socket
+import wave
 import struct
 import tempfile
 import threading
@@ -23,6 +24,19 @@ class TransportTest(unittest.TestCase):
             server.token="testing";server.directory=Path(output);server.reserve=0
             thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
             try:
+                for channels in (1,2):
+                    name="TurtleCam_"+str(70+channels)
+                    metadata='{"channels":2}' if channels==2 else '{}'
+                    pcm=struct.pack("<hhhh",500,-800,250,-400)
+                    with socket.create_connection(server.server_address) as peer:
+                        peer.sendall(f"testing PCM {name} {metadata}\n".encode())
+                        self.assertEqual(peer.recv(1),b"\x01")
+                        peer.sendall(struct.pack(">I",len(pcm))+pcm+struct.pack(">I",0))
+                        self.assertEqual(struct.unpack(">q",peer.makefile("rb").read(8))[0],len(pcm))
+                    with wave.open(str(Path(output)/(name+".wav"))) as stream:
+                        self.assertEqual(stream.getnchannels(),channels)
+                        self.assertEqual(stream.getframerate(),48000)
+                        self.assertEqual(stream.readframes(4),pcm)
                 payload=frame(123)
                 with socket.create_connection(server.server_address) as peer:
                     peer.sendall(b"testing RAW TurtleCam_1 {}\n")

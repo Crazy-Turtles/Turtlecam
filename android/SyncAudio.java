@@ -22,12 +22,14 @@ final class SyncAudio implements AutoCloseable {
     private final AudioTimestamp clock=new AudioTimestamp();
 
     private float gain=1;
-    private final byte[] ring=new byte[4*RATE*2];
+    private byte[] ring;
+    private int channels=1,frameBytes=2;
+    private long different;
     private int head,used;
     private volatile boolean stopping;
     private volatile IOException failure;
     private Thread reader;
-    private volatile int peak;
+    private volatile int peak,left,right;
     private volatile long lastBlock;
     private int polls;
     private long ageSum,maxAge;
@@ -36,19 +38,28 @@ final class SyncAudio implements AutoCloseable {
         long age=SystemClock.elapsedRealtime()-lastBlock;
         if(lastBlock==0 || stopping)return 0;
         polls++;ageSum+=age;maxAge=Math.max(maxAge,age);
-        return peak();
+        if(age>=100)return 0;
+        // Two 15-bit amplitudes plus a stereo flag, sampled atomically.
+        return Math.min(32767,left) | (channels==2?(1<<30)|(Math.min(32767,right)<<15):0);
     }
     private void capture(){
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
-        byte[] block=new byte[RATE/100*2];
+        byte[] block=new byte[RATE/100*frameBytes];
         try{
             while(!stopping){
                 int n=mic.read(block,0,block.length,AudioRecord.READ_BLOCKING);
                 if(stopping)return;
                 if(n<=0)throw new IOException("Microphone read failed "+n);
-                int high=0;
-                for(int i=0;i<n;i+=2)high=Math.max(high,Math.abs((block[i]&255)|(block[i+1]<<8)));
-                int value=Math.min(32768,Math.round(high*gain));
+                int l=0,r=0;
+                for(int i=0;i<n;i+=frameBytes){
+                    int a=(block[i]&255)|(block[i+1]<<8);
+                    l=Math.max(l,Math.abs(a));
+                    if(channels==2){
+                        int b=(block[i+2]&255)|(block[i+3]<<8);
+                        r=Math.max(r,Math.abs(b));
+                        if(a!=b)different++;
+                    }
+                }
                 synchronized(this){
                     if(n>ring.length-used)throw new IOException("Microphone queue overflow");
                     int tail=(head+used)%ring.length;
@@ -57,7 +68,9 @@ final class SyncAudio implements AutoCloseable {
                     System.arraycopy(block,first,ring,0,n-first);
                     used+=n;
                     // Instant attack and a short decay so transients survive a UI tick.
-                    peak=Math.max(value,peak*8/10);
+                    left=Math.max(Math.min(32768,Math.round(l*gain)),left*8/10);
+                    right=Math.max(Math.min(32768,Math.round(r*gain)),right*8/10);
+                    peak=Math.max(left,right);
                     lastBlock=SystemClock.elapsedRealtime();
                 }
             }
@@ -87,9 +100,30 @@ final class SyncAudio implements AutoCloseable {
             scratch[i]=(byte)v;scratch[i+1]=(byte)(v>>8);
         }
     }
-    void startRemote(RemoteLink.Sink sink,int gainDb)throws Exception{remote=sink;start(0,null,gainDb);}
+    void startRemote(RemoteLink link,String stem,int gainDb)throws Exception{
+        openMic();
+        remote=link.open("PCM",stem,"{\"channels\":"+channels+"}");
+        start(0,null,gainDb);
+    }
+    private void openMic()throws IOException{
+        for(int count:new int[]{2,1}){
+            try{
+                mic=new AudioRecord(MediaRecorder.AudioSource.CAMCORDER,RATE,
+                    count==2?AudioFormat.CHANNEL_IN_STEREO:AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,4*RATE*2*count);
+                mic.startRecording();
+                if(mic.getRecordingState()==AudioRecord.RECORDSTATE_RECORDING && mic.getChannelCount()==count){
+                    channels=count;frameBytes=count*2;ring=new byte[4*RATE*frameBytes];
+                    Log.i("TurtleCam","LiveMic channels="+channels);return;
+                }
+            }catch(IllegalArgumentException|IllegalStateException e){Log.w("TurtleCam","Mic route rejected",e);}
+            if(mic!=null){mic.release();mic=null;}
+        }
+        throw new IOException("Microphone unavailable");
+    }
     void start(int kbps,FileOutputStream sidecar,int gainDb)throws Exception{
         gain=(float)Math.pow(10,gainDb/20.0);
+        if(mic==null)openMic();
         wav=sidecar;
         if(wav!=null)wav.write(header(0));
         else if(remote==null){
@@ -98,10 +132,6 @@ final class SyncAudio implements AutoCloseable {
             codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
             codec.start();
         }
-        mic=new AudioRecord(MediaRecorder.AudioSource.CAMCORDER,RATE,AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,4*RATE*2);
-        mic.startRecording();
-        if(mic.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING)throw new IOException("Microphone unavailable");
         reader=new Thread(this::capture,"LiveMic");
         reader.start();
     }
@@ -109,7 +139,7 @@ final class SyncAudio implements AutoCloseable {
         MediaMuxer target=new MediaMuxer(file.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
         try(SyncAudio audio=new SyncAudio()){
             audio.codec=MediaCodec.createEncoderByType("audio/mp4a-latm");
-            audio.codec.configure(format(128),null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
+            audio.codec.configure(audio.format(128),null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
             audio.codec.start();
             Log.i("TurtleCam","AAC codec "+audio.codec.getName());
             audio.attach(target,128);target.start();
@@ -122,8 +152,8 @@ final class SyncAudio implements AutoCloseable {
         }finally{target.release();}
         RawCheck.audio(file,true);
     }
-    private static MediaFormat format(int kbps){
-        MediaFormat f=MediaFormat.createAudioFormat("audio/mp4a-latm",RATE,1);
+    private MediaFormat format(int kbps){
+        MediaFormat f=MediaFormat.createAudioFormat("audio/mp4a-latm",RATE,channels);
         f.setInteger(MediaFormat.KEY_AAC_PROFILE,MediaCodecInfo.CodecProfileLevel.AACObjectLC);
         f.setInteger(MediaFormat.KEY_BIT_RATE,kbps*1000);
         return f;
@@ -140,15 +170,15 @@ final class SyncAudio implements AutoCloseable {
         // Measured via impulseCheck on Android's AAC-LC implementation.
         priming="c2.android.aac.encoder".equals(codec.getName())?2:0;
         MediaFormat f=format(kbps);
-        // AudioSpecificConfig for AAC-LC, 48 kHz, one channel.
-        f.setByteBuffer("csd-0",ByteBuffer.wrap(new byte[]{0x11,(byte)0x88}));
+        // AudioSpecificConfig for AAC-LC, 48 kHz, negotiated channel count.
+        f.setByteBuffer("csd-0",ByteBuffer.wrap(new byte[]{0x11,(byte)(0x80 | channels<<3)}));
         track=mux.addTrack(f);
     }
-    private static byte[] header(long n){
+    private byte[] header(long n){
         return ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(0x46464952).putInt((int)n+36).putInt(0x45564157).putInt(0x20746d66)
-            .putInt(16).putShort((short)1).putShort((short)1).putInt(RATE).putInt(RATE*2)
-            .putShort((short)2).putShort((short)16).putInt(0x61746164).putInt((int)n).array();
+            .putInt(16).putShort((short)1).putShort((short)channels).putInt(RATE).putInt(RATE*frameBytes)
+            .putShort((short)frameBytes).putShort((short)16).putInt(0x61746164).putInt((int)n).array();
     }
     private static long samples(long ns){return Math.round(ns*(RATE/1e9));}
     void pump(long first,long end,boolean finish)throws Exception{
@@ -166,18 +196,18 @@ final class SyncAudio implements AutoCloseable {
         while(position<origin+target){
             int count=(int)Math.min(1024,position<origin?origin-position:origin+target-position);
             if(!finish && position>=origin && count<1024)break;
-            int n=readPcm(count*2);
+            int n=readPcm(count*frameBytes);
             if(n<0 || SystemClock.elapsedRealtime()>deadline)throw new IOException("Microphone stalled");
             if(n==0){if(!finish)break;SystemClock.sleep(2);continue;}
             if(position>=origin){
                 applyGain(n);
                 if(wav!=null){
-                    if(written*2+n>0xffffffffL-36)throw new IOException("WAV length limit");
+                    if(written*frameBytes+n>0xffffffffL-36)throw new IOException("WAV length limit");
                     wav.write(scratch,0,n);
                 }else if(remote!=null)remote.append(ByteBuffer.wrap(scratch,0,n));else feed(n,false);
-                written+=n/2;
+                written+=n/frameBytes;
             }
-            position+=n/2;
+            position+=n/frameBytes;
         }
         if(finish){
             long drift=mic.getTimestamp(clock,AudioTimestamp.TIMEBASE_BOOTTIME)==AudioRecord.SUCCESS?
@@ -185,7 +215,8 @@ final class SyncAudio implements AutoCloseable {
             stopReader();
             if(polls>0)Log.i("TurtleCam","Meter polls="+polls+" meanBlockAgeMs="+(ageSum/(double)polls)+" maxBlockAgeMs="+maxAge);
             if(codec!=null)feed(0,true);
-            if(remote!=null){long count=remote.finish();if(count!=written*2)throw new IOException("Laptop audio byte mismatch");Log.i("TurtleCam","Laptop confirmed audio bytes="+count);}
+            if(remote!=null){long count=remote.finish();if(count!=written*frameBytes)throw new IOException("Laptop audio byte mismatch");Log.i("TurtleCam","Laptop confirmed audio bytes="+count);}
+            Log.i("TurtleCam","Stereo differing frames="+different);
             Log.i("TurtleCam","Audio samples="+written+" packets="+packets+" clockDriftSamples="+drift);
         }
     }
@@ -228,7 +259,7 @@ final class SyncAudio implements AutoCloseable {
         if(wav!=null){
             try(FileOutputStream file=wav){
                 file.getChannel().position(0);
-                file.write(header(written*2));file.getFD().sync();
+                file.write(header(written*frameBytes));file.getFD().sync();
             }catch(IOException e){Log.e("TurtleCam","WAV finalization failed",e);}
             wav=null;
         }

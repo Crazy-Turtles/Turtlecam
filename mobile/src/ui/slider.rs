@@ -26,7 +26,6 @@ pub fn supported(k: usize) -> bool {
             | 60
             | 64
             | 65
-            | 76
     )
 }
 pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {

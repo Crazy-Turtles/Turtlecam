@@ -1,4 +1,41 @@
-# TurtleCam 0.1.1 qualification
+# TurtleCam 0.1.2 qualification
+
+## Signed ARM64 release
+
+Version code 5. The installed base APK on the SM7635 matched the release SHA-256 `828bdcda20b0f335eda07e4130971089a7efe78534b621ba73cb4ef8667ae151`. APK v3 signature verification, zipalign -P 16 and both native libraries' 0x4000 LOAD alignment passed. The update installed over an earlier GitHub build without clearing app data.
+
+Debug and optimized release builds compiled. Host checks passed for 15 core tests, strict core Clippy, two Rust UI tests, nine Python tests and Java ProfileTest. Coverage includes legacy and stereo laptop WAV data, missed and stalled heartbeats, 25p shutter and exposure limits, noise defaults, and thermal and storage warning thresholds.
+
+## Second phone, SM7635
+
+Short takes used paired commands, a rear camera, mic on, and a 100 Mb/s target unless stated. Direct Log used S-Log3 and the P010 copy fallback. Counts are sensor and mux telemetry. Ordinary video estimates missing frames from presentation timestamps. A clean short run cannot establish sustained throughput.
+
+| Release test | Saved | Missed | Largest output gap |
+| --- | ---: | ---: | ---: |
+| 1080p24 Direct Log, Off | 245 | 0 | 41.652 ms |
+| 1080p24 Direct Log, Low | 579 | 0 | 41.653 ms |
+| 1080p24 Direct Log, High | 317 | 0 | 41.653 ms |
+| 2160p15 Direct Log, Low | 255 | 0 | 66.649 ms |
+| 2160p24 ordinary Video | 471 | 9 | 83.304 ms |
+| 2160p24 ordinary Video, HEVC 80 Mb/s | 427 | 0 | 41.652 ms |
+| 2160p30 ordinary Video, HEVC 80 Mb/s | 537 | 0 | 33.324 ms |
+| 2160p24 Direct Log, Low, 80 Mb/s | 197 | 45 | 249.912 ms |
+| 1080p25 Direct Log, Low | 370 | 0 | 40.000 ms |
+
+The 100 Mb/s ordinary run used AVC. Both 80 Mb/s ordinary runs changed both codec and bitrate, so these results do not isolate either variable. The laptop matched the encoder's 471 frames and 9 estimated misses. The 25 fps mode converted 444 sensor samples at 30 fps into 370 evenly timed output frames. A warning preceded 4K24 Direct Log. A second press began capture and Step down selected 1080p after stop. That take had 41 queue rejections and 4 sensor gaps. **Use ordinary HEVC at 80 Mb/s for 4K on this device or 1080p for Direct Log.**
+
+The three 1080p24 filter runs had no queue rejections. On Low the audio reader saw 1,001,754 differing stereo frames including pre-roll. Ending microphone clock drift was 15 samples at 48 kHz. This measures the clock relationship only. The 25 fps take locked 16.67 ms under the 60 Hz branch. The 50 Hz 20 ms case passed in ProfileTest. Earlier candidates also ran 1080p30 Low (505 saved, zero gaps) and half sensor 24 fps Low (352 saved, zero gaps). Candidate screenshots showed landscape and portrait UI, including L/R meters during recording. Android thermal status was 0 at spot checks.
+
+## Watchdog
+
+A normal stop after 111 muxed frames requested one preview flash. The laptop returned to idle without ringing. In a separate take the paired laptop observed 95 saved frames before an ADB-induced crash. Android recorded the main process failure at 13:42:29.903. The watchdog logged camera process loss at 13:42:30.179 (+276 ms) and accepted the first torch request at 13:42:30.646 (+743 ms). The watchdog logged 45 successful torch-on calls. Android camera service history showed repeated on/off transitions and the final off state. The app returned to Ready on relaunch. The interruption notification was posted and the laptop reported heartbeat loss with ringing active. HyperOS reported cancelled_by_app_ops for vibration.
+
+On the first phone (SM8475) an earlier optimized development-signed build also survived a main-process crash in its watchdog process. A debug SIGSTOP exercise detected a freeze and triggered the laptop alert, but camera ownership blocked torch access. The watchdog cannot guarantee a flash.
+
+No independent clip decode, optical or acoustic measurements, calibrated noise comparison, physical low storage or severe thermal event, or long-duration qualification of this release. The crash test intentionally interrupted a test clip. It does not demonstrate recovery of unfinished media.
+
+
+# TurtleCam 0.1.1 qualification (historical)
 
 ## Host and packaging
 

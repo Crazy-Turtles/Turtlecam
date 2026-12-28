@@ -1,3 +1,5 @@
+pub const METER_GREEN:u32=0x44dc91;
+pub const METER_IDLE:u32=0x535961;
 pub const ACCENT: u32 = 0xffce58;
 pub const TEXT: u32 = 0xf9fafc;
 pub const DIM: u32 = 0x9ca5ae;

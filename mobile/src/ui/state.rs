@@ -3,7 +3,7 @@ use super::settings::name;
 pub struct Snapshot {
     pub convert25: bool,
     pub check: i32,
-    pub v: [i32; 77],
+    pub v: [i32; 85],
     pub options: Vec<Vec<i32>>,
     pub status: u32,
     pub iso: i32,
@@ -11,7 +11,6 @@ pub struct Snapshot {
     pub manual_iso: i32,
     pub seconds: i32,
     pub frames: i32,
-    pub level: i32,
     pub warning: String,
     pub drops: i32,
     pub focus: i32,
@@ -48,7 +47,7 @@ impl Snapshot {
         let _burst = num();
         let _result = num();
         let minutes = num();
-        let level = num();
+        let _legacy_level = num();
         let warning = fields.next().unwrap_or_default().to_owned();
         let mut next = || {
             fields
@@ -64,8 +63,8 @@ impl Snapshot {
         let mut s = Self {
             convert25: false,
             check: 0,
-            v: [0; 77],
-            options: vec![vec![]; 77],
+            v: [0; 85],
+            options: vec![vec![]; 85],
             status,
             iso,
             us,
@@ -73,7 +72,6 @@ impl Snapshot {
             seconds,
             frames,
             minutes,
-            level,
             warning,
             drops,
             focus,
@@ -112,7 +110,7 @@ impl Snapshot {
                         format!("{side} {}", -key - 99)
                     });
                 }
-                0..=76 => {
+                0..=84 => {
                     s.v[key as usize] = val;
                     s.options[key as usize] = n.collect();
                 }
@@ -186,7 +184,11 @@ impl Snapshot {
                     2 => (w * 100 / 239).min(h) / 8 * 8,
                     _ => h,
                 };
-                if v == 0 && self.v[61] == 0 {format!("Full sensor · {w} × {h}")} else {format!("{} × {}", w / scale, height / scale)}
+                if v == 0 && self.v[61] == 0 {
+                    format!("Full sensor · {w} × {h}")
+                } else {
+                    format!("{} × {}", w / scale, height / scale)
+                }
             }
             71 if v == 1 => format!("Full sensor · {w} × {h}"),
             71 if v == 0 => format!("{} × {}", w / 2, h / 2),

@@ -127,7 +127,7 @@ fn row(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Stateful<Div> {
     let toggle = k.values(s).len() == 2
         && k.values(s).contains(&0)
         && k.values(s).contains(&1)
-        && matches!(key,14|24..=26|42|49|52|56|59|67..=69|74|75);
+        && matches!(key,14|24..=26|42|49|52|56|59|67..=69|74|75|83|84);
     let next = if s.v[key] == k.values(s).first().copied().unwrap_or(-1) {
         1
     } else {
@@ -154,32 +154,34 @@ fn row(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Stateful<Div> {
                 b.child(hint("Start here, then press Home or Power"))
             })
             .when(reason.is_none() && key == 75, |b| {
-                b.child(hint("One pulse after a take ends"))
+                b.child(hint("Monitors saved frames during a take"))
             })
             .when_some(reason, |b, why| b.child(hint(why))),
     )
-    .child(if toggle && reason.is_none() && matches!(key, 52 | 68 | 69 | 75) {
-        let on = s.v[key] == 1;
-        div()
-            .w(px(42.))
-            .h(px(24.))
-            .p(px(3.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .bg(rgb(if on { ACCENT } else { SWITCH_OFF }))
-            .when(on, |d| d.justify_end())
-            .child(
-                div()
-                    .rounded_full()
-                    .size(px(18.))
-                    .bg(rgb(if on { CLEAR } else { TEXT })),
-            )
-    } else {
-        div()
-            .text_color(rgb(if reason.is_some() { DIM } else { ACCENT }))
-            .child(value)
-    })
+    .child(
+        if toggle && reason.is_none() && matches!(key, 52 | 68 | 69 | 75 | 83 | 84) {
+            let on = s.v[key] == 1;
+            div()
+                .w(px(42.))
+                .h(px(24.))
+                .p(px(3.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .bg(rgb(if on { ACCENT } else { SWITCH_OFF }))
+                .when(on, |d| d.justify_end())
+                .child(
+                    div()
+                        .rounded_full()
+                        .size(px(18.))
+                        .bg(rgb(if on { CLEAR } else { TEXT })),
+                )
+        } else {
+            div()
+                .text_color(rgb(if reason.is_some() { DIM } else { ACCENT }))
+                .child(value)
+        },
+    )
 }
 fn options(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
     let key = k.key();
@@ -190,7 +192,7 @@ fn options(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
     }
     let mut choices: Vec<_> = k.values(s).iter().copied().enumerate().collect();
     if key == 71 && !s.options[71].contains(&1) {
-        choices.push((99,1));
+        choices.push((99, 1));
     }
     if key == 72 {
         choices = (0..=5)

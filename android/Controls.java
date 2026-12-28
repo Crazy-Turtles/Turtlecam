@@ -36,6 +36,15 @@ final class Controls {
         if(key==53)return get(66);
         return values.getOrDefault(key,0);
     }
+    void defaultNoise(){
+        if(!choices.containsKey(76) || prefs.contains("c76"))return;
+        values.put(76,Profile.noise(get(71),get(11)));
+    }
+    void defaultRate(){
+        int legacy=prefs.getInt("c13",16);
+        int target=mode()==Profile.LOG?prefs.getInt("logMbps",Math.max(80,legacy)):legacy;
+        values.put(13,choices.get(13).contains(target)?target:mode()==Profile.LOG?80:16);
+    }
     void profiles(boolean raw,boolean ten,boolean log,boolean manual){
         if(!prefs.contains("c72")){
             int[] p=Profile.migrate(prefs.getInt("c44",-1),prefs.getInt("c36",0),prefs.getInt("c34",0),true);
@@ -46,6 +55,7 @@ final class Controls {
             edit.apply();
         }
         add(72,log?new int[]{0,1,2,3,4,5}:raw?new int[]{0,1,2,3,4}:new int[]{0,3});
+        defaultRate();
         if(raw)add(44,ten?new int[]{1,0}:new int[]{0});
         if(log)add(73,java.util.stream.IntStream.range(0,Profile.CURVE.length).toArray());
         add(74,0,1);
@@ -182,6 +192,9 @@ final class Controls {
         if(choices.containsKey(24))b.set(CaptureRequest.FLASH_MODE,get(24)*2);
         if(choices.containsKey(25))b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,get(25));
         if(choices.containsKey(26))b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,get(26));
+        int band=get(11)==25 || get(11)==50?CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ:CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO;
+        if(!manual && has(c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES),band))
+            b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,band);
         if(choices.containsKey(27) && choices.get(27).size()>1)b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,manual?0:Math.round(get(27)/c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP).floatValue()));
         int sensorRate=convert25 && get(11)==25?30:get(11);
         Range<Integer> rate=new Range<>(sensorRate,sensorRate);

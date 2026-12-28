@@ -46,6 +46,8 @@ For a new slider, add its numeric setting key to slider::supported. Exclude acti
 
 ## Rotation and input
 
-Android follows the user rotation setting. The two-row layout is active below 680 logical pixels wide. General Settings → Recording contains Background recording (52, reset at launch) and Flash when recording stops (75, persistent, on by default). Both settings are unavailable for still capture.
+The activity requests fullSensor. The display listener updates the viewfinder rotation. GPUI uses two rows below 680 logical pixels wide. Key 52 enables background capture for the current launch. Key 75 enables the phone watchdog. Keys 77–82 select patterns by event, followed by vibration (83) and notification (84). Only video modes use these rows.
+
+Key 76 is a three-choice Direct Log control. Values 0, 50 and 100 mean Off, Low and High. The live audio poll (−16) packs 15-bit left and right amplitudes at bits 0 and 15 and the stereo flag at bit 30. The original snapshot amplitude remains available to older laptop clients.
 
 GPUI must claim TouchDragEvent at Started with prevent_default inside the visible slider bounds. The control tracks the gesture from its initial hit until release or cancellation. Scroll input outside the track stays with the list. Debug UI_CHECK 21 sends GPUI touch events on the ISO track. UI_CHECK 22 simulates an upward swipe in General Settings.
