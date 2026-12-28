@@ -1,6 +1,6 @@
 from pathlib import Path
 import re,csv
-profiles="RAW16 RAW10 SLog3 HLG PQ Rec709 Linear LogC3 AppleLog ACEScct DI".split()
+profiles="RAW16 RAW10 SLog3 HLG PQ Rec709 Linear LogC3 AppleLog ACEScct DI LogC4 sRGB Gamma22 Gamma24 VLog Log3G10 FLog FLog2 CanonLog2 CanonLog3 FilmGen5 Gamma26".split()
 rows=[]
 for path in sorted(Path("build").glob("matrix-*.log"),key=lambda p:p.stat().st_mtime):
     m,t,off,b,rep=map(int,path.stem.split("-")[1:])

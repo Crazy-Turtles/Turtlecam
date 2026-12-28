@@ -146,6 +146,16 @@ final class RawEncoder implements AutoCloseable {
         "if(hdr==9)return (95.+928.*(log2(x*(262128./117.45)+64.)-6.)/14.)/1023.;"+
         "if(hdr==10)return x<=.0031308?12.92*x:1.055*pow(x,1./2.4)-.055;"+
         "if(hdr==11)return pow(x,1./2.2);if(hdr==12)return pow(x,1./2.4);"+
+        // Formula and primary references in COLOR.md. Inputs are nonnegative scene reflectance.
+        "if(hdr==13)return x<.01?5.6*x+.125:.241514*log(x+.00873)/log(10.)+.598206;"+
+        "if(hdr==14)return .224282*log(155.975327*(x+.01)+1.)/log(10.);"+
+        "if(hdr==15)return x<.00089?8.735631*x+.092864:.344676*log(.555556*x+.009468)/log(10.)+.790453;"+
+        "if(hdr==16)return x<.000889?8.799461*x+.092864:.245281*log(5.555556*x+.064829)/log(10.)+.384316;"+
+        "float y=x/.9;"+
+        "if(hdr==17)return (64.+876.*(.24136077*log(1.+87.09937546*y)/log(10.)+.092864125))/1023.;"+
+        "if(hdr==18)return y<.014?1.9754798*y+.12512219:.36726845*log(1.+14.98325*y)/log(10.)+.12240537;"+
+        "if(hdr==19)return x<.005?8.2836059324*x+.0924657534:.08692876065*log(x+.00549407243)+.5300133392;"+
+        "if(hdr==20)return pow(x,1./2.6);"+
         "if(hdr==8)return x<=.00262409?10.44426855*x:(log2(x+.0075)+7.)*.07329248;return log3(x);}"+
         // Interpolate the four Bayer planes separately, preserving black levels and CFA phase.
         "float rawAt(ivec2 p){ivec2 hi=textureSize(mosaic,0)-1;return float(texelFetch(mosaic,clamp(p,p&ivec2(1),hi-((hi-p)&ivec2(1))),0).r);}"+
@@ -286,7 +296,17 @@ final class RawEncoder implements AutoCloseable {
         // Column-major linear BT.709 to AWG4, Display P3 D65 and Adobe RGB (1998).
         {.56583654f,.08862564f,.01775004f,.340331f,.80934685f,.10944762f,.09383246f,.10202753f,.87280234f},
         {.82246197f,.0331942f,.01708263f,.17753803f,.9668058f,.07239744f,0,0,.91051993f},
-        {.71512561f,0,0,.28487439f,1,.0411619f,0,0,.9588381f}
+        {.71512561f,0,0,.28487439f,1,.0411619f,0,0,.9588381f},
+        // Sony S-Gamut3 · linear BT.709 to D65 destination, column major
+        {0.566049080f,0.076961379f,0.022350913f,0.342763087f,0.799054500f,0.108612051f,0.091187833f,0.123984121f,0.869037036f},
+        // Panasonic V-Gamut · linear BT.709 to D65 destination, column major
+        {0.585196147f,0.078588567f,0.022794238f,0.322641622f,0.819627115f,0.114217024f,0.092162231f,0.101784318f,0.862988738f},
+        // REDWideGamutRGB · linear BT.709 to D65 destination, column major
+        {0.541946184f,0.076989330f,0.058872335f,0.360148160f,0.767968312f,0.273494657f,0.097905656f,0.155042358f,0.667633009f},
+        // Canon Cinema Gamut · linear BT.709 to D65 destination, column major
+        {0.556157483f,0.082413253f,0.033104472f,0.329174608f,0.757469786f,0.225811960f,0.114667909f,0.160116960f,0.741083568f},
+        // Blackmagic Wide Gamut · linear BT.709 to D65 destination, column major
+        {0.654903576f,0.048887847f,0.035554473f,0.268679747f,0.791984738f,0.162392376f,0.076416677f,0.159127415f,0.802053151f}
     };
     void start(FileDescriptor fd,CameraCharacteristics c,int w,int h,int fps,int mbps,int curve,int rotation,boolean rec709,int tint,int bitrateMode,int quality,int baked)throws Exception{
         bakedSpace=baked;
@@ -433,7 +453,7 @@ final class RawEncoder implements AutoCloseable {
         glUniform1f(loc("white"),1064);
         glUniform4f(loc("gain"),1,1,1,1);
         glUniformMatrix3fv(loc("ccm"),1,false,new float[]{1,0,0,0,1,0,0,0,1},0);
-        for(int curve=0;curve<13;curve++){
+        for(int curve=0;curve<Profile.CURVE.length;curve++){
             glUniform1i(loc("hdr"),curve);glUniform1i(loc("outCurve"),curve);
             glDispatchCompute((width+15)/16,(height+15)/16,1);
             glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
@@ -441,7 +461,7 @@ final class RawEncoder implements AutoCloseable {
             require(data!=null,"Test readback");
             try{
                 data.order(java.nio.ByteOrder.nativeOrder());
-                int[][] vectors={{95,420,610},{64,653,940},{64,562,723},{64,422,940},{0,184,1023},{95,400,584},{154,500,711},{75,423,568},{0,344,526},{95,285,437},{0,472,1023},{0,469,1023},{0,501,1023}};
+                int[][] vectors={{95,420,610},{64,653,940},{64,562,723},{64,422,940},{0,184,1023},{95,400,584},{154,500,711},{75,423,568},{0,344,526},{95,285,437},{0,472,1023},{0,469,1023},{0,501,1023},{128,433,613},{94,341,505},{95,470,721},{95,400,581},{145,413,566},{128,351,594},{95,392,543},{0,529,1023}};
                 int[] expected=vectors[curve];
                 int[] code=new int[3];
                 for(int i=0;i<3;i++){

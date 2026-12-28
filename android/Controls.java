@@ -47,7 +47,7 @@ final class Controls {
         }
         add(72,log?new int[]{0,1,2,3,4,5}:raw?new int[]{0,1,2,3,4}:new int[]{0,3});
         if(raw)add(44,ten?new int[]{1,0}:new int[]{0});
-        if(log)add(73,0,1,2,3,4,5,6,7,8,9,10,11,12);
+        if(log)add(73,java.util.stream.IntStream.range(0,Profile.CURVE.length).toArray());
         add(74,0,1);
         add(66,1,2,0);
         if(manual || choices.containsKey(67))add(67,1,0);

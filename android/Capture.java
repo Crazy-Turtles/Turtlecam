@@ -313,8 +313,8 @@ public final class Capture extends NativeActivity {
         preview.tint=controls.get(41);
         preview.look=controls.get(43);
         if(preview.look>=6)try{
-            int key=preview.look*10+controls.get(46);
-            if(displayKey!=key){preview.displayLut=Lut.display(preview.look,controls.get(46)==1 && preview.look==6);displayKey=key;}
+            int key=preview.look*100+controls.get(46);
+            if(displayKey!=key){preview.displayLut=Lut.display(preview.look,preview.look==6?controls.get(46):0);displayKey=key;}
         }catch(Exception e){warning="Display LUT unavailable";}
         preview.lookStrength=controls.get(55);
         preview.strength=controls.get(28);
@@ -660,7 +660,7 @@ public final class Capture extends NativeActivity {
                     String[] args=new String(java.nio.file.Files.readAllBytes(script.toPath()),java.nio.charset.StandardCharsets.US_ASCII).trim().split(",");
                     if((args.length!=4 && args.length!=5) || !script.delete())return;
                     int mode=Integer.parseInt(args[0]),seconds=Integer.parseInt(args[1]);
-                    if(mode<0 || mode>14 || seconds<10 || seconds>1800 || rawSize==null)return;
+                    if(mode<0 || mode>Profile.CURVE.length+1 || seconds<10 || seconds>1800 || rawSize==null)return;
                     int checkHeight=args.length==5?Integer.parseInt(args[4]):0;
                     if(checkHeight!=0 && (mode!=2 || !controls.choices.getOrDefault(71,Collections.emptyList()).contains(checkHeight))){
                         Log.w("TurtleCam","Unsupported Direct Log height "+checkHeight);return;
@@ -704,7 +704,7 @@ public final class Capture extends NativeActivity {
                 new Thread(()->RawCheck.verify(new java.io.File(getCacheDir(),"raw-check.traw"))).start();
                 return;
             }
-            for(int mode:new int[]{2,3,4,5,6,7,8,9,10}){
+            for(int mode=2;mode<=Profile.CURVE.length+1;mode++){
                 if(new java.io.File(getFilesDir(),"encode-check-"+mode).delete()){
                     testing=true;benchSeconds=new java.io.File(getFilesDir(),"long-check").delete()?180:10;benchMode=mode;
                     queue.postDelayed(()->{if((status&255)==1)startRaw();},1000);
@@ -1174,8 +1174,8 @@ public final class Capture extends NativeActivity {
                 if(cfa!=null && cfa>=0 && cfa<=3 && rawSize.getWidth()%4==0 && rawSize.getHeight()%4==0
                     && RawEncoder.supported(rawSize.getWidth(),rawSize.getHeight(),24)!=null){
                     formats.add(2);formats.add(3);formats.add(4);formats.add(5);formats.add(6);
-                    for(int profile=7;profile<=14;profile++)formats.add(profile);
-                    controls.add(46,0,1,2,3,4,5,6,7,8);controls.range(76,0,0,100,2);controls.add(59,0,1);controls.add(60,0,1,2,3);controls.add(58,0,1,2,3,4);controls.range(47,0,-10,10,1);
+                    for(int profile=7;profile<=Profile.CURVE.length+1;profile++)formats.add(profile);
+                    controls.add(46,java.util.stream.IntStream.range(0,Profile.GAMUT.length).toArray());controls.range(76,0,0,100,2);controls.add(59,0,1);controls.add(60,0,1,2,3);controls.add(58,0,1,2,3,4);controls.range(47,0,-10,10,1);
                     controls.add(54,2,0,1);controls.add(56,0,1);
                 }
                 if(formats.contains(2)){
@@ -1659,7 +1659,8 @@ public final class Capture extends NativeActivity {
                 rawFd=ParcelFileDescriptor.open(new java.io.File(getCacheDir(),encode?"encode-check.mp4":"raw-check.traw"),ParcelFileDescriptor.MODE_CREATE|ParcelFileDescriptor.MODE_TRUNCATE|ParcelFileDescriptor.MODE_READ_WRITE);
             }else{
 
-            file.put(MediaStore.Downloads.DISPLAY_NAME,stem+(bakeLook?suffix:encode?(output>=7?"_"+new String[]{"LogC3","AppleLog","ACEScct","DI","LogC4","sRGB","Gamma22","Gamma24"}[output-7]+"_G"+controls.get(46)+".mp4":output==3?"_HLG.mp4":output==4?"_PQ1000.mp4":output==5?"_Rec709.mp4":output==6?(rec709?"_Linear_709.mp4":"_Linear_G"+controls.get(46)+".mp4"):rec709?"_SLog3_709.mp4":controls.get(46)==2?"_SLog3_SGamut3Cine.mp4":"_SLog3_G"+controls.get(46)+".mp4"):".traw"));
+            file.put(MediaStore.Downloads.DISPLAY_NAME,stem+(bakeLook?suffix:
+                encode?Profile.suffix(transfer,controls.get(46)):".traw"));
             file.put(MediaStore.Downloads.MIME_TYPE,encode?"video/mp4":"application/octet-stream");
             file.put(MediaStore.Downloads.RELATIVE_PATH,"Download/TurtleCam");
             file.put(MediaStore.Downloads.IS_PENDING,1);

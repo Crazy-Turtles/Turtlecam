@@ -34,14 +34,30 @@ public final class JoinService extends IntentService {
         org.json.JSONObject info=new org.json.JSONObject(text);
         if(info.has("output")){
             Uri out=Uri.parse(info.getString("output"));
-            try(android.database.Cursor row=getContentResolver().query(out,new String[]{"is_pending","_display_name"},null,null,null)){
+            ContentResolver resolver=getContentResolver();
+            boolean pending=false;
+            try(android.database.Cursor row=resolver.query(out,new String[]{"is_pending","_display_name","owner_package_name"},null,null,null)){
                 if(row==null)throw new IOException("Cannot check previous output");
-                if(row.moveToFirst() && row.getInt(0)==0){
-                    if(!name.equals(row.getString(1)))throw new IOException("Inspect previous output");
-                    queue(this).edit().remove(name).commit();
-                    return false;
+                if(row.moveToFirst()){
+                    if(!getPackageName().equals(row.getString(2)))throw new IOException("Previous output owner changed");
+                    pending=row.getInt(0)==1;
+                    if(pending){
+                        if(!row.getString(1).contains("Joining_"))throw new IOException("Unexpected temporary output");
+                    }else{
+                        if(!name.equals(row.getString(1)))throw new IOException("Inspect previous output");
+                        if(!queue(this).edit().remove(name).commit())throw new IOException("Cannot clear completed join");
+                        return false;
+                    }
                 }
             }
+            // Only discard the temporary destination. Recheck pending state at deletion.
+            if(pending){
+                if(resolver.delete(out,"is_pending=1 AND owner_package_name=?",new String[]{getPackageName()})!=1)
+                    throw new IOException("Cannot remove previous pending join");
+                Log.i("TurtleCam","Removed pending join id="+out.getLastPathSegment());
+            }
+            info.remove("output");
+            if(!queue(this).edit().putString(name,info.toString()).commit())throw new IOException("Cannot reset join journal");
         }
         org.json.JSONArray list=info.getJSONArray("parts");
         ArrayList<Uri> parts=new ArrayList<>();
@@ -141,10 +157,14 @@ public final class JoinService extends IntentService {
             SharedPreferences jobs=queue(this);
             String text=new org.json.JSONObject(jobs.getString(name,null)).put("output",out.toString()).toString();
             if(!jobs.edit().putString(name,text).commit())throw new IOException("Cannot journal output");
+            Log.i("TurtleCam","Journaled join id="+out.getLastPathSegment()+" parts="+parts.size());
             try(ParcelFileDescriptor fd=cr.openFileDescriptor(out,"rw")){
                 MediaMuxer mux=new MediaMuxer(fd.getFileDescriptor(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
                 try{
-                    for(int i=0;i<parts.size();i++)copy(parts.get(i),mux,i==0,times[i]);
+                    for(int i=0;i<parts.size();i++){
+                        copy(parts.get(i),mux,i==0,times[i]);
+                        if(i==0)Log.i("TurtleCam","Join first part written id="+out.getLastPathSegment());
+                    }
                     mux.stop();
                 }finally{mux.release();}
                 fd.getFileDescriptor().sync();

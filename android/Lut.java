@@ -7,7 +7,11 @@ import android.graphics.*;
 final class Lut {
     String name="Imported LUT";
     private static short half(float v){return android.util.Half.toHalf(v);}
-    static Lut display(int mode,boolean narrow)throws IOException{
+    static Lut display(int mode,int gamut)throws IOException{
+        float[] inverse=new float[16],matrix=new float[16];
+        matrix[15]=1;
+        for(int i=0;i<9;i++)matrix[i/3*4+i%3]=RawEncoder.GAMUTS[gamut][i];
+        if(!android.opengl.Matrix.invertM(inverse,0,matrix,0))throw new IOException("Invalid gamut");
         Lut lut=new Lut(33);lut.name=mode==6?"S-Log3 to Rec.709":"HLG to Rec.709";
         for(int z=0;z<33;z++)for(int y=0;y<33;y++)for(int x=0;x<33;x++){
             double[] v={x/32.,y/32.,z/32.};
@@ -16,7 +20,8 @@ final class Lut {
                 v[i]=mode==6?(code<171.21029469?(code-95)*.01125/76.21029469:.19*Math.pow(10,(code-420)/261.5)-.01):
                     (t<=.5?t*t/3:(Math.exp((t-.55991073)/.17883277)+.28466892)/12);
             }
-            if(!narrow)v=new double[]{1.660491*v[0]-.587641*v[1]-.072850*v[2],-.124550*v[0]+1.1329*v[1]-.008350*v[2],-.018151*v[0]-.100579*v[1]+1.118730*v[2]};
+            double r=v[0],g=v[1],b=v[2];
+            for(int i=0;i<3;i++)v[i]=inverse[i]*r+inverse[i+4]*g+inverse[i+8]*b;
             for(double value:v)lut.pixels.putShort(half((float)Math.min(1,Math.max(0,value<.018?value*4.5:1.099*Math.pow(value,.45)-.099))));
             lut.pixels.putShort(half(1));
         }
