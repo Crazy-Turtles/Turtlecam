@@ -11,7 +11,7 @@ final class Profile {
         return mode==LOG?2+transfer:mode==RAW?raw:0;
     }
     static int suggested(int transfer){
-        return new int[]{2,0,0,1,0,3,0,4,5}[transfer];
+        return new int[]{2,0,0,1,0,3,0,4,5,6,1,8,1}[transfer];
     }
     static int[] migrate(int old,int continuous,int interval,boolean ten){
         int mode=continuous==1?(old>=2?LOG:RAW):interval>0?INTERVAL:VIDEO;

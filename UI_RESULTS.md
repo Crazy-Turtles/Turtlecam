@@ -108,3 +108,19 @@ These initial runs preceded the dedicated relay thread. The three gaps appeared 
 The foreground run had zero detected gaps. The transition run failed the zero-gap gate with one long interval present at the sensor and one extra acquired image without a corresponding submitted frame. No duplicate PTS, rejected submissions or missing-metadata counter events. The extra image is unresolved. Thermal status was 0 after the foreground run. Audio drift measures clock behavior, not perceptual lip sync. The previous and final transition workloads differ and cannot establish a performance improvement.
 
 Not run on this candidate: independent decoding, clap sync, 100 cycles, three 30-minute trials per profile, other phones, Play Console, full interruption suite, phone DNG round-trip, join recovery fault injection and remote bandwidth measurements.
+
+## 0.1.0-rc2 · SM8475 Android 15
+
+Paired command tests on rear lens 0 with microphone, focus hold, auto white balance lock and 40% Direct Log noise reduction. The phone used an optimized release build signed with its existing local key. All non-signature payload files matched the GitHub APK byte for byte. Debug and release builds passed, along with 15 core tests, strict Clippy, two UI tests, five Python checks and Java ProfileTest.
+
+The first 4096 × 3072 trial rejected one GPU submission out of 407 sensor frames. The final build allows four queued full-resolution images within the existing six-image reader limit. The following are the final foreground results at 30 fps. Sensor, acquired, submitted and muxed counts matched in each take.
+
+| Output | Transfer and primaries | Frames | Gaps / duplicates |
+| --- | --- | --- | --- |
+| 4096 × 3072 | LogC4 / AWG4 | 1843 | 0 / 0 |
+| 3840 × 2160 | LogC4 / AWG4 | 486 | 0 / 0 |
+| 1920 × 1080 | sRGB / P3 D65 | 211 | 0 / 0 |
+| 1920 × 1080 | Gamma 2.2 / Adobe RGB | 198 | 0 / 0 |
+| 1920 × 1080 | Gamma 2.4 / BT.709 | 210 | 0 / 0 |
+
+Full sensor request logged focus 10.0 diopters, AWB lock true, noise 40, gamut 6, curve 9. Audio clock drift was −14 samples for this take. Thermal status was 0 after the suite. Original controls were restored. Tests used capture telemetry. Independent decoding, calibrated color and noise measurements, changing-subject lock checks, repeated Home transitions, extended stress tests and other devices were not covered by this run.

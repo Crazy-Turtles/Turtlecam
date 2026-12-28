@@ -156,7 +156,7 @@ public final class Capture extends NativeActivity {
     }
     public void focusAt(int normalizedX,int normalizedY){
         queue.post(()->{
-            if(!focusReady() || focusLock || (recording && controls.get(69)==1))return;
+            if(!focusReady() || focusLock || ((recording || (status&255)==8) && controls.get(69)==1))return;
             android.graphics.Rect sensor=characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
             if(sensor==null || !Controls.has(characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES),CaptureRequest.CONTROL_AF_MODE_AUTO))return;
             float x=normalizedX/10000f*preview.getWidth(),y=normalizedY/10000f*preview.getHeight();
@@ -488,14 +488,19 @@ public final class Capture extends NativeActivity {
             if(key==11 && manualUs>1000000/v)throw new IllegalArgumentException();
             if(key<=13 && controls.get(66)!=0){
                 boolean rawVideo=rawSize!=null && controls.get(36)==1 && controls.output()>=2;
-                boolean supported=rawVideo?RawEncoder.outputCodec(RawEncoder.outputWidth(controls.get(71),rawSize.getWidth()),controls.get(71)>0?controls.get(71):rawSize.getHeight()/2,controls.get(11),controls.get(13))!=null:
+                boolean supported=rawVideo?RawEncoder.outputCodec(RawEncoder.outputWidth(controls.get(71),rawSize.getWidth()),RawEncoder.outputHeight(controls.get(71),rawSize.getHeight()),controls.get(11),controls.get(13))!=null:
                     Controls.encoder(controls.get(12)==1?"video/hevc":"video/avc",recordWidth(),controls.get(10),controls.get(11),controls.get(13));
                 if(!supported)throw new IllegalArgumentException();
             }
             if(key==10 || key==11 || key==12 || key==71 || key==72)refreshRateModes();
             if(key==11 || key==27 || key==67)settledIso=0;
-            if(key==69 && (v==1)!=focusLock)toggleFocusLock();
-            if(key==23){controls.values.put(69,0);controls.prefs.edit().putInt("c69",0).apply();focusLock=false;focusRegion=null;focusState=0;}
+            // The preference arms a hold at record press. Leave preview autofocus active.
+            if(key==73 && ((controls.get(43)==6 && v!=0) || (controls.get(43)==7 && v!=1))){
+                controls.values.put(43,0);controls.values.put(56,0);
+                controls.prefs.edit().putInt("c43",0).putInt("c56",0).apply();
+                warning="Incompatible conversion LUT switched off";
+            }
+            if(key==23){focusLock=false;focusRegion=null;focusState=0;}
             if(key==67 || key==72 || key==11 || (key>=21 && key<=27) || key==39 || key==64 || key==65)repeat();
             if(key==21 && controls.get(64)>0){
                 controls.values.put(64,0);
@@ -619,7 +624,7 @@ public final class Capture extends NativeActivity {
     private final CaptureTrace trace=new CaptureTrace();
     private String routeKey(){
         StringBuilder key=new StringBuilder("v2.").append(android.os.Build.FINGERPRINT).append('.').append(device.getId()).append('.').append(physicalLens).append('.').append(controls.mode()).append('.').append(controls.get(73));
-        for(int k:new int[]{10,11,12,13,14,25,26,39,43,44,45,46,49,50,53,54,55,56,57,58,59,60,61,66,70,71})
+        for(int k:new int[]{10,11,12,13,14,25,26,39,43,44,45,46,49,50,53,54,55,56,57,58,59,60,61,66,70,71,76})
             key.append('.').append(controls.get(k));
         return key.toString();
     }
@@ -655,7 +660,7 @@ public final class Capture extends NativeActivity {
                     String[] args=new String(java.nio.file.Files.readAllBytes(script.toPath()),java.nio.charset.StandardCharsets.US_ASCII).trim().split(",");
                     if((args.length!=4 && args.length!=5) || !script.delete())return;
                     int mode=Integer.parseInt(args[0]),seconds=Integer.parseInt(args[1]);
-                    if(mode<0 || mode>10 || seconds<10 || seconds>1800 || rawSize==null)return;
+                    if(mode<0 || mode>14 || seconds<10 || seconds>1800 || rawSize==null)return;
                     int checkHeight=args.length==5?Integer.parseInt(args[4]):0;
                     if(checkHeight!=0 && (mode!=2 || !controls.choices.getOrDefault(71,Collections.emptyList()).contains(checkHeight))){
                         Log.w("TurtleCam","Unsupported Direct Log height "+checkHeight);return;
@@ -905,7 +910,7 @@ public final class Capture extends NativeActivity {
     }
     private boolean granted(String permission) { return checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED; }
     public int exchange(int command) {
-        if(command>=1000 && command<7600)queue.post(()->option(command/100,command%100));
+        if(command>=1000 && command<7700)queue.post(()->option(command/100,command%100));
         switch(command){
             case 10:queue.post(()->{if(recording)toggleFocusLock();else option(69,controls.get(69)==1?0:1);});break;
             case 7:runOnUiThread(()->{WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=0f;getWindow().setAttributes(p);});break;
@@ -1169,8 +1174,8 @@ public final class Capture extends NativeActivity {
                 if(cfa!=null && cfa>=0 && cfa<=3 && rawSize.getWidth()%4==0 && rawSize.getHeight()%4==0
                     && RawEncoder.supported(rawSize.getWidth(),rawSize.getHeight(),24)!=null){
                     formats.add(2);formats.add(3);formats.add(4);formats.add(5);formats.add(6);
-                    for(int profile=7;profile<=10;profile++)formats.add(profile);
-                    controls.add(46,0,1,2,3,4,5);controls.add(59,0,1);controls.add(60,0,1,2,3);controls.add(58,0,1,2,3,4);controls.range(47,0,-10,10,1);
+                    for(int profile=7;profile<=14;profile++)formats.add(profile);
+                    controls.add(46,0,1,2,3,4,5,6,7,8);controls.range(76,0,0,100,2);controls.add(59,0,1);controls.add(60,0,1,2,3);controls.add(58,0,1,2,3,4);controls.range(47,0,-10,10,1);
                     controls.add(54,2,0,1);controls.add(56,0,1);
                 }
                 if(formats.contains(2)){
@@ -1181,6 +1186,7 @@ public final class Capture extends NativeActivity {
                         if(w*scale<=rawSize.getWidth() && h*scale<=rawSize.getHeight() &&
                             RawEncoder.outputCodec(w,h,24,0)!=null)heights.add(h);
                     }
+                    if(RawEncoder.outputCodec(rawSize.getWidth(),rawSize.getHeight(),24,0)!=null)heights.add(1);
                     controls.add(71,heights);
                 }
                 
@@ -1566,7 +1572,7 @@ public final class Capture extends NativeActivity {
         remoteRaw=benchSeconds==0 && controls.get(50)==1;
         if(remoteRaw && (!continuous || !packed || remoteLink==null)){warning="Laptop recording requires RAW10 Video and paired laptop";return;}
         compressedRaw=packed && (benchSeconds>0 && !userBenchmark || controls.get(49)==1);
-        boolean rec709=output==5 || (output==2 || output==6) && controls.get(46)==1;
+        boolean rec709=output==5 || (output!=3 && output!=4 && controls.get(46)==1);
         int transfer=output>=2?output-2:0;
         boolean bakeLook=encode && benchSeconds==0 && controls.get(56)==1;
         Lut selectedLut=controls.get(43)>=6?preview.displayLut:preview.custom;
@@ -1583,7 +1589,7 @@ public final class Capture extends NativeActivity {
             warning="RAW resolution cannot sustain "+requestedRate+" fps";userBenchmark=false;benchSeconds=benchMode=0;return;
         }
         int directHeight=encode && (benchSeconds==0 || userBenchmark || qualification)?controls.get(71):0;
-        if(encode && RawEncoder.outputCodec(RawEncoder.outputWidth(directHeight,rawSize.getWidth()),directHeight>0?directHeight:rawSize.getHeight()/2,requestedRate,controls.get(66)==0 && benchSeconds==0?0:encodedRate)==null){
+        if(encode && RawEncoder.outputCodec(RawEncoder.outputWidth(directHeight,rawSize.getWidth()),RawEncoder.outputHeight(directHeight,rawSize.getHeight()),requestedRate,controls.get(66)==0 && benchSeconds==0?0:encodedRate)==null){
             warning="Main10 encoder unavailable at selected rate or bitrate";userBenchmark=false;benchSeconds=benchMode=0;return;
         }
         encoderMode=output;
@@ -1653,7 +1659,7 @@ public final class Capture extends NativeActivity {
                 rawFd=ParcelFileDescriptor.open(new java.io.File(getCacheDir(),encode?"encode-check.mp4":"raw-check.traw"),ParcelFileDescriptor.MODE_CREATE|ParcelFileDescriptor.MODE_TRUNCATE|ParcelFileDescriptor.MODE_READ_WRITE);
             }else{
 
-            file.put(MediaStore.Downloads.DISPLAY_NAME,stem+(bakeLook?suffix:encode?(output>=7?"_"+new String[]{"LogC3","AppleLog","ACEScct","DI"}[output-7]+"_G"+controls.get(46)+".mp4":output==3?"_HLG.mp4":output==4?"_PQ1000.mp4":output==5?"_Rec709.mp4":output==6?(rec709?"_Linear_709.mp4":"_Linear_2020.mp4"):rec709?"_SLog3_709.mp4":controls.get(46)==2?"_SLog3_SGamut3Cine.mp4":"_SLog3_G"+controls.get(46)+".mp4"):".traw"));
+            file.put(MediaStore.Downloads.DISPLAY_NAME,stem+(bakeLook?suffix:encode?(output>=7?"_"+new String[]{"LogC3","AppleLog","ACEScct","DI","LogC4","sRGB","Gamma22","Gamma24"}[output-7]+"_G"+controls.get(46)+".mp4":output==3?"_HLG.mp4":output==4?"_PQ1000.mp4":output==5?"_Rec709.mp4":output==6?(rec709?"_Linear_709.mp4":"_Linear_G"+controls.get(46)+".mp4"):rec709?"_SLog3_709.mp4":controls.get(46)==2?"_SLog3_SGamut3Cine.mp4":"_SLog3_G"+controls.get(46)+".mp4"):".traw"));
             file.put(MediaStore.Downloads.MIME_TYPE,encode?"video/mp4":"application/octet-stream");
             file.put(MediaStore.Downloads.RELATIVE_PATH,"Download/TurtleCam");
             file.put(MediaStore.Downloads.IS_PENDING,1);
@@ -1668,9 +1674,9 @@ public final class Capture extends NativeActivity {
             try{report.open(stem,characteristics,(rotation+extraRotation())%360);}catch(Exception e){discardReport(e);}
             }
             if(encode){
-                encoder=new RawEncoder(controls.get(52)==1);
+                encoder=new RawEncoder(controls.get(52)==1 || directHeight==1);
                 encoder.trace=trace;
-                encoder.recover=controls.get(59)==1;encoder.sharpness=controls.get(60);
+                encoder.recover=controls.get(59)==1;encoder.sharpness=controls.get(60);encoder.denoise=controls.get(76);
                 encoder.allowShared=benchSeconds==0;
                 encoder.directHeight=directHeight;
                 encoder.keyFrames=controls.get(70);
@@ -1868,6 +1874,9 @@ public final class Capture extends NativeActivity {
                     session=s;
                     try{
                         applyExposure(request);
+                        Log.i("TurtleCam","Take request focus="+request.get(CaptureRequest.LENS_FOCUS_DISTANCE)
+                            +" awbLock="+request.get(CaptureRequest.CONTROL_AWB_LOCK)+" noise="+controls.get(76)
+                            +" gamut="+controls.get(46)+" curve="+controls.get(73));
                         if(controls.choices.containsKey(22))request.set(CaptureRequest.CONTROL_ZOOM_RATIO,1f);
                         int[] ois=characteristics.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES);
                         if(ois!=null && Arrays.stream(ois).anyMatch(mode->mode==1))
@@ -1928,7 +1937,7 @@ public final class Capture extends NativeActivity {
     private void refreshRateModes(){
         boolean direct=controls.mode()==Profile.LOG && rawSize!=null;
         String mime=direct || controls.get(12)==1?"video/hevc":"video/avc";
-        int h=direct?(controls.get(71)>0?controls.get(71):rawSize.getHeight()/2):controls.get(10);
+        int h=direct?(RawEncoder.outputHeight(controls.get(71),rawSize.getHeight())):controls.get(10);
         int w=direct?(RawEncoder.outputWidth(controls.get(71),rawSize.getWidth())):recordWidth();
         int fps=controls.get(11);
         String selected=direct?RawEncoder.outputCodec(w,h,fps,0):null;

@@ -4,6 +4,7 @@ pub const ITEMS: &[Setting] = &[
     Setting::Transfer,
     Setting::Offset,
     Setting::Recover,
+    Setting::Noise,
     Setting::Detail,
     Setting::LogTint,
 ];

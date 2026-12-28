@@ -3,7 +3,7 @@ use super::settings::name;
 pub struct Snapshot {
     pub convert25: bool,
     pub check: i32,
-    pub v: [i32; 76],
+    pub v: [i32; 77],
     pub options: Vec<Vec<i32>>,
     pub status: u32,
     pub iso: i32,
@@ -64,8 +64,8 @@ impl Snapshot {
         let mut s = Self {
             convert25: false,
             check: 0,
-            v: [0; 76],
-            options: vec![vec![]; 76],
+            v: [0; 77],
+            options: vec![vec![]; 77],
             status,
             iso,
             us,
@@ -112,7 +112,7 @@ impl Snapshot {
                         format!("{side} {}", -key - 99)
                     });
                 }
-                0..=75 => {
+                0..=76 => {
                     s.v[key as usize] = val;
                     s.options[key as usize] = n.collect();
                 }
@@ -186,8 +186,9 @@ impl Snapshot {
                     2 => (w * 100 / 239).min(h) / 8 * 8,
                     _ => h,
                 };
-                format!("{} × {}", w / scale, height / scale)
+                if v == 0 && self.v[61] == 0 {format!("Full sensor · {w} × {h}")} else {format!("{} × {}", w / scale, height / scale)}
             }
+            71 if v == 1 => format!("Full sensor · {w} × {h}"),
             71 if v == 0 => format!("{} × {}", w / 2, h / 2),
             _ => name(k, v),
         }

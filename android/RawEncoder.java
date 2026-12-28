@@ -128,7 +128,7 @@ final class RawEncoder implements AutoCloseable {
     private static final String FRAG="#version 310 es\n"+
         "layout(local_size_x=8,local_size_y=8) in;layout(std430,binding=0) writeonly buffer Output{uint dst[];};layout(std430,binding=1) writeonly buffer Monitor{uint monitorPixels[];};"+
         "precision highp float;precision highp int;uniform highp usampler2D mosaic;uniform highp sampler3D bakedLut;uniform int bake;uniform float lutAmount,lutSize;uniform vec3 lutMin,lutMax;"+
-        "uniform highp sampler2D shading;uniform int hasMap,recover;uniform float sharpen;uniform mat3 destination;uniform float exposureScale;uniform vec4 pedestal,gain;uniform float white;uniform mat3 ccm;uniform int nativeCrop,cfa,hdr,rec709,out709,outCurve,height,width,stride,rows;"+
+        "uniform highp sampler2D shading;uniform int hasMap,recover;uniform float sharpen,noiseMix;uniform mat3 destination;uniform float exposureScale;uniform vec4 pedestal,gain;uniform float white;uniform mat3 ccm;uniform int nativeCrop,cfa,hdr,rec709,out709,outCurve,height,width,stride,rows;"+
         "float log3(float x){return (x<.01125?95.+x*(171.21029469-95.)/.01125:420.+261.5*log((x+.01)/.19)/log(10.))/1023.;}"+
         "float hlg(float x){return x<=1./12.?sqrt(3.*x):.17883277*log(12.*x-.28466892)+.55991073;}"+
         "float pq(float x){float y=pow(clamp(x*.1,0.,1.),2610./16384.);return pow((3424./4096.+2413./128.*y)/(1.+2392./128.*y),2523./32.);}"+
@@ -141,6 +141,11 @@ final class RawEncoder implements AutoCloseable {
         // https://docs.acescentral.com/encodings/acescct/
         "if(hdr==7)return x<=.0078125?10.5402377416545*x+.0729055341958355:(log2(x)+9.72)/17.52;"+
         // https://documents.blackmagicdesign.com/InformationNotes/DaVinci_Resolve_17_Wide_Gamut_Intermediate.pdf
+        // ARRI LogC4 eq. 2 (nonnegative scene linear) and AWG4 matrix below
+        // https://www.arri.com/resource/blob/278790/f3318e8c9c65617d8c5ca3f8b3e32051/2023-05-arri-logc4-specification-data.pdf
+        "if(hdr==9)return (95.+928.*(log2(x*(262128./117.45)+64.)-6.)/14.)/1023.;"+
+        "if(hdr==10)return x<=.0031308?12.92*x:1.055*pow(x,1./2.4)-.055;"+
+        "if(hdr==11)return pow(x,1./2.2);if(hdr==12)return pow(x,1./2.4);"+
         "if(hdr==8)return x<=.00262409?10.44426855*x:(log2(x+.0075)+7.)*.07329248;return log3(x);}"+
         // Interpolate the four Bayer planes separately, preserving black levels and CFA phase.
         "float rawAt(ivec2 p){ivec2 hi=textureSize(mosaic,0)-1;return float(texelFetch(mosaic,clamp(p,p&ivec2(1),hi-((hi-p)&ivec2(1))),0).r);}"+
@@ -169,6 +174,11 @@ final class RawEncoder implements AutoCloseable {
         "a=develop(p,leftPair(r1,odd));b=develop(p+ivec2(1,0),rightPair(r1,odd));"+
         "c=develop(p+ivec2(0,1),leftPair(even,r2));d=develop(p+ivec2(1,1),rightPair(even,r2));}"+
         "else{a=sampleRgb(q);b=sampleRgb(q+ivec2(1,0));c=sampleRgb(q+ivec2(0,1));d=sampleRgb(q+ivec2(1,1));}"+
+        // Smooth low-contrast differences within the existing 4:2:0 footprint.
+        // Fade to zero at edges. No additional image reads or change to the sensor mask.
+        "if(noiseMix>0.){vec3 avg=(a+b+c+d)*.25;vec3 span=max(max(a,b),max(c,d))-min(min(a,b),min(c,d));"+
+        "float k=noiseMix*(1.-smoothstep(.012,.085,max(max(span.r,span.g),span.b)));"+
+        "a=mix(a,avg,k);b=mix(b,avg,k);c=mix(c,avg,k);d=mix(d,avg,k);}"+
         "if(sharpen>0.){vec3 avg=(a+b+c+d)*.25;vec3 k=vec3(.2126,.7152,.0722)*sharpen;a+=dot(a-avg,k);b+=dot(b-avg,k);c+=dot(c-avg,k);d+=dot(d-avg,k);}"+
         "if((q.x%4)==0 && (q.y%4)==0 && q.x/4<width/4 && q.y/4<height/4)monitorPixels[(q.y/4)*(width/4)+q.x/4]=packUnorm4x8(vec4(a,sensorFlag));"+
         "vec3 m=.25*(a+b+c+d);vec2 uv=(m.br-lum(m))/(out709==1?vec2(1.8556,1.5748):vec2(1.8814,1.4746));"+
@@ -222,8 +232,13 @@ final class RawEncoder implements AutoCloseable {
     }
     private int loc(String name){return glGetUniformLocation(program,name);}
     static int outputWidth(int height,int sensorWidth){
-        return height==720?1280:height==1080?1920:height>0?3840:sensorWidth/2;
+        return height==1?sensorWidth:height==720?1280:height==1080?1920:height>0?3840:sensorWidth/2;
     }
+    // Setting 71 uses 0 for half sensor and 1 for native, avoiding collisions with UHD crops.
+    static int outputHeight(int choice,int sensorHeight){
+        return choice==1?sensorHeight:choice==0?sensorHeight/2:choice;
+    }
+    int denoise;
     int directHeight,keyFrames,gamut,stops,sharpness,shadingTexture;
     boolean recover;
     private float[] shadingData;
@@ -267,7 +282,11 @@ final class RawEncoder implements AutoCloseable {
         {.64568f,.08753f,.03696f,.25911f,.75970f,.12928f,.09521f,.15277f,.83376f},
         {.631321f,.036820f,.017370f,.270801f,.793037f,.148789f,.097878f,.170143f,.833841f},
         {.613097f,.070194f,.020616f,.339523f,.916354f,.109570f,.04738f,.013452f,.869814f},
-        {.56277f,.07775f,.06467f,.32352f,.74958f,.19199f,.11371f,.17267f,.74334f}
+        {.56277f,.07775f,.06467f,.32352f,.74958f,.19199f,.11371f,.17267f,.74334f},
+        // Column-major linear BT.709 to AWG4, Display P3 D65 and Adobe RGB (1998).
+        {.56583654f,.08862564f,.01775004f,.340331f,.80934685f,.10944762f,.09383246f,.10202753f,.87280234f},
+        {.82246197f,.0331942f,.01708263f,.17753803f,.9668058f,.07239744f,0,0,.91051993f},
+        {.71512561f,0,0,.28487439f,1,.0411619f,0,0,.9588381f}
     };
     void start(FileDescriptor fd,CameraCharacteristics c,int w,int h,int fps,int mbps,int curve,int rotation,boolean rec709,int tint,int bitrateMode,int quality,int baked)throws Exception{
         bakedSpace=baked;
@@ -277,7 +296,7 @@ final class RawEncoder implements AutoCloseable {
         require(cfa>=0 && cfa<=3 && w%4==0 && h%4==0,"Unsupported Bayer layout");
         white=c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
         c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN).copyTo(black,0);
-        MediaFormat f=MediaFormat.createVideoFormat("video/hevc",outputWidth(directHeight,w),directHeight>0?directHeight:h/2);
+        MediaFormat f=MediaFormat.createVideoFormat("video/hevc",outputWidth(directHeight,w),outputHeight(directHeight,h));
         f.setInteger(MediaFormat.KEY_PROFILE,MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010);
         f.setInteger(MediaFormat.KEY_COLOR_STANDARD,(bakedSpace<0?rec709:bakedSpace==3)?MediaFormat.COLOR_STANDARD_BT709:MediaFormat.COLOR_STANDARD_BT2020);
@@ -286,7 +305,7 @@ final class RawEncoder implements AutoCloseable {
         f.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
         if(bitrateMode!=0)f.setInteger(MediaFormat.KEY_BIT_RATE,mbps*1000000);
         f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,keyFrames==0?1f:keyFrames/(float)fps);
-        String name=outputCodec(outputWidth(directHeight,w),directHeight>0?directHeight:h/2,fps,bitrateMode==0?0:mbps);
+        String name=outputCodec(outputWidth(directHeight,w),outputHeight(directHeight,h),fps,bitrateMode==0?0:mbps);
         require(name!=null,"No Main10 P010 encoder");
         codec=MediaCodec.createByCodecName(name);
         MediaCodecInfo.EncoderCapabilities rateControl=codec.getCodecInfo().getCapabilitiesForType("video/hevc").getEncoderCapabilities();
@@ -309,7 +328,7 @@ final class RawEncoder implements AutoCloseable {
         context=eglCreateContext(display,config[0],EGL_NO_CONTEXT,new int[]{EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE},0);
         window=eglCreatePbufferSurface(display,config[0],new int[]{EGL_WIDTH,1,EGL_HEIGHT,1,EGL_NONE},0);
         require(eglMakeCurrent(display,window,window,context),"Compute EGL unavailable");
-        width=outputWidth(directHeight,w);height=directHeight>0?directHeight:h/2;
+        width=outputWidth(directHeight,w);height=outputHeight(directHeight,h);
         String pathKey=name+"."+width+"."+height+"."+tag+"."+rec709+"."+fps;
         String extensions=glGetString(GL_EXTENSIONS);
         boolean gpuInput=extensions!=null && extensions.contains("GL_EXT_YUV_target")
@@ -377,6 +396,7 @@ final class RawEncoder implements AutoCloseable {
         glUniformMatrix3fv(loc("destination"),1,false,GAMUTS[rec709?1:gamut],0);
         glUniform1i(loc("shading"),2);
         glUniform1i(loc("recover"),recover?1:0);
+        glUniform1f(loc("noiseMix"),denoise*.01f);
         glUniform1f(loc("sharpen"),sharpness*.12f);
         glUniform1f(loc("exposureScale"),1<<stops);
         glUniform1i(loc("out709"),(bakedSpace<0?rec709:bakedSpace==3)?1:0);glUniform1i(loc("outCurve"),tag);
@@ -413,7 +433,7 @@ final class RawEncoder implements AutoCloseable {
         glUniform1f(loc("white"),1064);
         glUniform4f(loc("gain"),1,1,1,1);
         glUniformMatrix3fv(loc("ccm"),1,false,new float[]{1,0,0,0,1,0,0,0,1},0);
-        for(int curve=0;curve<9;curve++){
+        for(int curve=0;curve<13;curve++){
             glUniform1i(loc("hdr"),curve);glUniform1i(loc("outCurve"),curve);
             glDispatchCompute((width+15)/16,(height+15)/16,1);
             glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
@@ -421,7 +441,7 @@ final class RawEncoder implements AutoCloseable {
             require(data!=null,"Test readback");
             try{
                 data.order(java.nio.ByteOrder.nativeOrder());
-                int[][] vectors={{95,420,610},{64,653,940},{64,562,723},{64,422,940},{0,184,1023},{95,400,584},{154,500,711},{75,423,568},{0,344,526}};
+                int[][] vectors={{95,420,610},{64,653,940},{64,562,723},{64,422,940},{0,184,1023},{95,400,584},{154,500,711},{75,423,568},{0,344,526},{95,285,437},{0,472,1023},{0,469,1023},{0,501,1023}};
                 int[] expected=vectors[curve];
                 int[] code=new int[3];
                 for(int i=0;i<3;i++){
@@ -452,10 +472,10 @@ final class RawEncoder implements AutoCloseable {
         Job(Image i,TotalCaptureResult m,long t){image=i;meta=m;time=t;}
     }
     private final ArrayBlockingQueue<Job> jobs;
-    RawEncoder(boolean background){
-        // Recreating the preview GL context on return can transiently stall
+    RawEncoder(boolean extraBuffering){
+        // Full-sensor startup and restoring the preview can briefly stall
         // the GPU. Keep two extra slots within the existing six-image limit.
-        jobs=new ArrayBlockingQueue<>(background?4:2);
+        jobs=new ArrayBlockingQueue<>(extraBuffering?4:2);
     }
     private final AtomicReference<Throwable> error=new AtomicReference<>();
     private volatile boolean ending,gpuFinished,abort;

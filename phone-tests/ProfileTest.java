@@ -16,6 +16,10 @@ public final class ProfileTest {
         require(Profile.migrate(-1,0,0,true)[0]==0);
         require(Profile.migrate(1,0,2,true)[0]==3);
         require(Profile.suggested(0)==2 && Profile.suggested(2)==0);
+        for(int i=9;i<=12;i++){
+            require(Profile.output(Profile.LOG,0,i)==i+2);
+            require(Profile.suggested(i)==new int[]{6,1,8,1}[i-9]);
+        }
         long prior=-1;
         int kept=0;
         for(int i=0;i<300;i++){

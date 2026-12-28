@@ -158,7 +158,7 @@ fn row(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Stateful<Div> {
             })
             .when_some(reason, |b, why| b.child(hint(why))),
     )
-    .child(if toggle && reason.is_none() && matches!(key, 52 | 75) {
+    .child(if toggle && reason.is_none() && matches!(key, 52 | 68 | 69 | 75) {
         let on = s.v[key] == 1;
         div()
             .w(px(42.))
@@ -189,6 +189,9 @@ fn options(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
         list = list.child(slider::slider(k, s, cx));
     }
     let mut choices: Vec<_> = k.values(s).iter().copied().enumerate().collect();
+    if key == 71 && !s.options[71].contains(&1) {
+        choices.push((99,1));
+    }
     if key == 72 {
         choices = (0..=5)
             .map(|v| (s.options[72].iter().position(|x| *x == v).unwrap_or(99), v))
@@ -229,6 +232,7 @@ fn options(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
             continue;
         }
         let reason = match (key, val) {
+            (71, 1) if ix == 99 => Some("Full sensor exceeds encoder limits"),
             (72, _) if ix == 99 => Some("Sensor path unavailable"),
             (43, 2) if !s.custom => Some("Import a LUT first"),
             (45, 2) if s.v[44] != 1 => Some("Requires RAW10"),

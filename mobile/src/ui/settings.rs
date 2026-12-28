@@ -65,6 +65,7 @@ pub enum Setting {
     Transfer = 73,
     Clip = 74,
     StopFlash = 75,
+    Noise = 76,
 }
 impl Setting {
     pub const ALL: &'static [Self] = &[
@@ -131,6 +132,7 @@ impl Setting {
         Self::Transfer,
         Self::Clip,
         Self::StopFlash,
+        Self::Noise,
     ];
     pub fn key(self) -> usize {
         self as usize
@@ -189,7 +191,7 @@ impl Setting {
             Self::Output => Panel::Lut,
             Self::Offset => Panel::Color,
             Self::Recover => Panel::Color,
-            Self::Detail => Panel::Color,
+            Self::Detail | Self::Noise => Panel::Color,
             Self::Crop => Panel::Resolution,
             Self::Kelvin => Panel::Wb,
             Self::Tint => Panel::Wb,
@@ -225,7 +227,7 @@ impl Setting {
             45 | 61 | 49 | 44 | 50 | 51 if !raw => "RAW Video only",
             49 | 61 | 50 if v[44] != 1 => "Requires RAW10",
             51 if v[50] != 1 => "Select paired laptop",
-            71 | 46 | 73 | 58 | 59 | 60 | 47 | 56 | 57 if !direct => "Direct Log only",
+            71 | 46 | 73 | 58 | 59 | 60 | 76 | 47 | 56 | 57 if !direct => "Direct Log only",
             46 if matches!(v[73], 1..=3) => "Fixed by transfer",
             57 if v[56] == 0 => "Enable LUT baking",
             56 if !matches!(v[43], 2 | 6 | 7) => "Select a conversion or custom LUT",
@@ -246,6 +248,7 @@ impl Setting {
             65 if v[64] == 0 => "Choose a manual Kelvin",
             69 if v[23] >= 0 => "Manual focus is fixed",
             67 if still => "Video modes only",
+            68 if v[21] > 1 => "White balance preset is fixed",
             68 if v[64] > 0 => "Manual WB is fixed",
             42 | 52 | 75 if still => "Video modes only",
             _ if self.values(s).is_empty() => "Unavailable on this lens",
@@ -255,7 +258,7 @@ impl Setting {
         Err(why)
     }
 }
-const TITLES: [&str; 76] = [
+const TITLES: [&str; 77] = [
     "",
     "ISO",
     "Shutter",
@@ -325,13 +328,14 @@ const TITLES: [&str; 76] = [
     "Rate control",
     "Lock exposure on record",
     "Lock white balance on record",
-    "Focus lock",
+    "Lock focus on record",
     "Keyframe interval",
     "Direct Log resolution",
     "Mode",
     "Transfer Function",
     "Clipping warning",
     "Flash when recording stops",
+    "Noise reduction",
 ];
 pub fn name(k: usize, v: i32) -> String {
     let choice = |s: &[&str]| s.get(v as usize).unwrap_or(&"Auto").to_string();
@@ -354,6 +358,7 @@ pub fn name(k: usize, v: i32) -> String {
             "Apple Log",
             "ACEScct",
             "DaVinci Intermediate",
+            "ARRI LogC4", "sRGB", "Gamma 2.2", "Gamma 2.4",
         ]),
         10 => {
             if v == 2160 {
@@ -379,6 +384,8 @@ pub fn name(k: usize, v: i32) -> String {
         19 => choice(&["Off", "2.39:1", "1.85:1", "Square"]),
         20 => choice(&["Sensor", "180°", "90°", "270°"]),
         35 if v == 0 => "Custom MiB…".into(),
+        76 if v==0 => "Off".into(),
+        76 => format!("{v}%"),
         67..=69 => choice(&["Off", "On"]),
         70 if v == 0 => "1 second".into(),
         70 => format!("{v} frames"),
@@ -399,6 +406,7 @@ pub fn name(k: usize, v: i32) -> String {
             "ARRI Wide Gamut 3",
             "ACES AP1",
             "DaVinci Wide Gamut",
+            "ARRI Wide Gamut 4", "Display P3 D65", "Adobe RGB (1998)",
         ]),
         53 => choice(&["Constant quality", "Variable bitrate", "Constant bitrate"]),
         54 => choice(&["Low", "Medium", "High"]),

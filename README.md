@@ -1,4 +1,15 @@
-# TurtleCam development build
+# TurtleCam
+
+**[Download the signed Android APK](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.0-rc2/TurtleCam-0.1.0-rc2-arm64-v8a.apk)** · [Release notes and checksum](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.1.0-rc2)
+
+For ARM64 phones running Android 13 or later. Open the APK on your phone, allow installation from your browser or file manager if prompted, then open TurtleCam and grant camera access. The GitHub RC1 and RC2 builds use the same certificate. A locally signed development build cannot be updated with this APK.
+
+### Recording controls
+
+- General Settings includes lock focus on record and lock white balance on record. Use autofocus and auto white balance before arming them. Manual focus and Kelvin are already fixed.
+- Select RAW Video with crop off for full sensor Bayer data. Direct Log offers native output when supported by the HEVC encoder. Full sensor means the largest Camera2 RAW stream exposed to TurtleCam on that lens.
+- Color → Noise reduction adjusts low-contrast smoothing in the Direct Log monitor and encoded output, from off to 100% in 2% increments. It defaults to off. Original Bayer data stays unchanged.
+- Choose transfer before gamut. [ARRI LogC4](https://www.arri.com/resource/blob/278790/f3318e8c9c65617d8c5ca3f8b3e32051/2023-05-arri-logc4-specification-data.pdf) suggests ARRI Wide Gamut 4. LogC3 suggests Wide Gamut 3. Other additions include sRGB, gamma 2.2 and 2.4, Display P3 primaries and Adobe RGB primaries. These are mathematical encodings of phone sensor data. In an editor assign custom log and gamut manually, as standard Android HEVC color tags cannot describe all these combinations.
 
 <img src="cam_logo.jpeg" width="112" alt="TurtleCam">
 
