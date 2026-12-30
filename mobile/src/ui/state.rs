@@ -1,6 +1,7 @@
 use super::settings::name;
 #[derive(Clone)]
 pub struct Snapshot {
+    pub level_on: bool,
     pub output_preview: bool,
     pub convert25: bool,
     pub countdown: i32,
@@ -71,6 +72,7 @@ impl Snapshot {
         let focus = next();
         let measured = next();
         let mut s = Self {
+            level_on: false,
             output_preview: false,
             convert25: false,
             countdown: 0,
@@ -115,6 +117,7 @@ impl Snapshot {
                 continue;
             };
             match key {
+                -15 => s.level_on = val == 1,
                 -14 => s.output_preview = val == 1,
                 -12 => s.recommended = val == 1,
                 -11 => s.countdown = val,

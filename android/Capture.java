@@ -393,7 +393,7 @@ public final class Capture extends NativeActivity {
         boolean video=videoCounters;
         if(video && warning.isEmpty() && videoDrops>0)warning="Video · "+videoDrops+" estimated drops";
         if(warning.isEmpty() && (status&255)==8)warning=bayerGraph+" "+heatLabel;
-        return status+";"+iso+";"+shutterUs+";"+manualIso+";"+manualUs+";"+lowIso+";"+highIso+";"+lowUs+";"+highUs+";"+(video?videoFrames:rawSize==null?-1:rawCount)+";"+burstLength+";"+rawResult+";"+freeMinutes+";"+level+";"+warning+";"+(video?videoSeconds:rawSeconds)+";"+remainingSeconds+";"+(video?videoDrops:rawDropped)+";"+focusState+";"+measuredRate+";-4,"+measuredFps+","+preview.clipPermille+","+(preview.sensorClip()?1:0)+","+(heldIso>0 || fallbackLock?1:0)+";-6,"+(controls.convert25?1:0)+";-5,"+uiCheck+";-10,"+(controls.prefs.getBoolean("muteDropWarning",false)?1:0)+";-14,"+(preview.clean?1:0)+";-13,"+clipThumbnail+";-12,"+(hasRecommended?1:0)+";-11,"+Math.max(0,(recordDeadline-SystemClock.elapsedRealtime()+999)/1000)+";-7,"+physicalAngle+","+((physicalAngle-angleAtRecord+360)%360)+";-9,"+batteryPercent+","+Math.round(heatForecast*100)+","+(Float.isFinite(heatForecast)?1:0)+";"+menu;
+        return status+";"+iso+";"+shutterUs+";"+manualIso+";"+manualUs+";"+lowIso+";"+highIso+";"+lowUs+";"+highUs+";"+(video?videoFrames:rawSize==null?-1:rawCount)+";"+burstLength+";"+rawResult+";"+freeMinutes+";"+level+";"+warning+";"+(video?videoSeconds:rawSeconds)+";"+remainingSeconds+";"+(video?videoDrops:rawDropped)+";"+focusState+";"+measuredRate+";-4,"+measuredFps+","+preview.clipPermille+","+(preview.sensorClip()?1:0)+","+(heldIso>0 || fallbackLock?1:0)+";-6,"+(controls.convert25?1:0)+";-5,"+uiCheck+";-10,"+(controls.prefs.getBoolean("muteDropWarning",false)?1:0)+";-15,"+(showLevel?1:0)+";-14,"+(preview.clean?1:0)+";-13,"+clipThumbnail+";-12,"+(hasRecommended?1:0)+";-11,"+Math.max(0,(recordDeadline-SystemClock.elapsedRealtime()+999)/1000)+";-7,"+physicalAngle+","+((physicalAngle-angleAtRecord+360)%360)+";-9,"+batteryPercent+","+Math.round(heatForecast*100)+","+(Float.isFinite(heatForecast)?1:0)+";"+menu;
     }
     private String lensLabels="";
     private volatile int measuredFps;
@@ -1044,6 +1044,19 @@ public final class Capture extends NativeActivity {
     private static final long VIDEO_SEGMENT_BYTES=2L*1024*1024*1024;
     private Size size,viewSize;
     private int rotation;
+    private android.widget.TextView levelView;
+    private volatile boolean showLevel;
+    private int lastTilt=Integer.MIN_VALUE;
+    private void displayTilt(int angle){
+        if(!showLevel || levelView==null)return;
+        int tilt=angle<0?Integer.MIN_VALUE:(angle+45)%90-45;
+        if(lastTilt==tilt)return;
+        lastTilt=tilt;
+        boolean known=angle>=0;
+        levelView.setText(known?tilt+"°":"—");
+        levelView.setTextColor(known && Math.abs(tilt)<=1?0xff51ed88:0xffffffff);
+        levelView.setRotation(known?-tilt:0);
+    }
     private volatile int physicalAngle,angleAtRecord;
     private android.view.OrientationEventListener orientationSensor;
     private volatile int batteryPercent=-1;
@@ -1293,6 +1306,11 @@ public final class Capture extends NativeActivity {
     public int exchange(int command) {
         if(command>=1000 && command<8600)queue.post(()->option(command/100,command%100));
         switch(command){
+            case 15:runOnUiThread(()->{
+                showLevel=!showLevel;
+                controls.prefs.edit().putBoolean("showLevel",showLevel).apply();
+                levelView.setVisibility(showLevel?0:8);
+            });break;
             case 14:queue.post(()->{
                 preview.clean=!preview.clean;
                 controls.prefs.edit().putBoolean("outputPreview",preview.clean).apply();
@@ -1395,6 +1413,7 @@ public final class Capture extends NativeActivity {
         super.onCreate(b);
         orientationSensor=new android.view.OrientationEventListener(this){
             @Override public void onOrientationChanged(int angle){
+                displayTilt(angle);
                 if(angle!=ORIENTATION_UNKNOWN)physicalAngle=Profile.snapAngle(physicalAngle,angle);
             }
         };
@@ -1421,6 +1440,15 @@ public final class Capture extends NativeActivity {
         catch(java.io.IOException e){if(controls.prefs.getInt("c43",0)==2)controls.prefs.edit().remove("c43").apply();}
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-1);
         addContentView(preview,lp);
+        levelView=new android.widget.TextView(this);
+        levelView.setGravity(android.view.Gravity.CENTER);
+        levelView.setTextSize(16);
+        levelView.setText("—");
+        levelView.setBackgroundColor(0x88000000);
+        showLevel=controls.prefs.getBoolean("showLevel",false);
+        levelView.setVisibility(showLevel?0:8);
+        float density=getResources().getDisplayMetrics().density;
+        addContentView(levelView,new FrameLayout.LayoutParams((int)(88*density),(int)(34*density),android.view.Gravity.CENTER));
         getSystemService(android.hardware.display.DisplayManager.class).registerDisplayListener(displayListener,queue);
         getWindow().getDecorView().addOnLayoutChangeListener((v,l,t,r,bottom,ol,ot,or,ob)->{
             if(r-l!=or-ol || bottom-t!=ob-ot)queue.post(this::resizePreview);

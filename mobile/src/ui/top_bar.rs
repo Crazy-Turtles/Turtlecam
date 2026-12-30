@@ -18,6 +18,8 @@ pub fn bar(s: &Snapshot, compact: bool, cx: &mut Context<Deck>) -> Div {
     .enumerate()
     {
         if i == 0 {
+            bar = bar.child(button(95, "Level", cx, |d| d.send(15))
+                .when(s.level_on, |el| el.bg(rgba(SELECT))));
             bar = bar.child(button(10, if s.output_preview { "Monitor" } else { "Output" }, cx, |d| d.send(14))
                 .when(s.output_preview, |el| el.bg(rgba(SELECT))));
             continue;
