@@ -1,6 +1,7 @@
 use super::settings::name;
 #[derive(Clone)]
 pub struct Snapshot {
+    pub tilt: i32,
     pub level_on: bool,
     pub output_preview: bool,
     pub convert25: bool,
@@ -72,6 +73,7 @@ impl Snapshot {
         let focus = next();
         let measured = next();
         let mut s = Self {
+            tilt: 90,
             level_on: false,
             output_preview: false,
             convert25: false,
@@ -117,7 +119,10 @@ impl Snapshot {
                 continue;
             };
             match key {
-                -15 => s.level_on = val == 1,
+                -15 => {
+                    s.level_on = val == 1;
+                    s.tilt = n.next().unwrap_or(90);
+                }
                 -14 => s.output_preview = val == 1,
                 -12 => s.recommended = val == 1,
                 -11 => s.countdown = val,

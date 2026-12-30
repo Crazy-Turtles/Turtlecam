@@ -31,7 +31,7 @@ final class Controls {
         if(key==36)return mode()==Profile.LOG || mode()==Profile.RAW?1:0;
         if(key==34)return mode()==Profile.INTERVAL?Math.max(1,values.getOrDefault(34,1)):0;
         if(key==46 && mode()==Profile.LOG && get(73)>=1 && get(73)<=3)return Profile.suggested(get(73));
-        if(key==50 && mode()!=Profile.RAW)return 0;
+        if((key==42 || key==50) && mode()!=Profile.RAW)return 0;
         if(key==22 && mode()!=Profile.VIDEO && mode()!=Profile.INTERVAL)return 10;
         if(key==53)return get(66);
         return values.getOrDefault(key,0);
@@ -147,7 +147,7 @@ final class Controls {
         int[] edges=c.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES);
         if(edges!=null)add(39,Arrays.stream(edges).filter(x->x<=2).toArray());
         range(41,0,-10,10,1);
-        add(42,1,0);
+        add(42,0,1);
         add(43,0,1,2,3,4,5);
         List<Integer> strengths=new ArrayList<>(Arrays.asList(100,0,25,50,75));
         for(int v=2;v<100;v+=2)strengths.add(v);

@@ -1,8 +1,8 @@
-# TurtleCam 0.1.6
+# TurtleCam 0.1.7
 
 <img src="cam_logo.jpeg" width="112" alt="TurtleCam">
 
-**[Download the signed APK](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.6/TurtleCam-0.1.6-arm64-v8a.apk)** · [Release notes and SHA-256](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.1.6) · [Test results](STATUS.md)
+**[Download the signed APK](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.7/TurtleCam-0.1.7-arm64-v8a.apk)** · [Release notes and SHA-256](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.1.7) · [Test results](STATUS.md)
 
 TurtleCam records ordinary video, Bayer RAW and 10-bit HEVC developed from the sensor on Android. Camera2 runs capture, Rust handles RAW processing and GPUI draws the controls.
 
@@ -14,9 +14,9 @@ From 0.1.5, release builds check the latest stable GitHub release on launch. A n
 
 ## Framing and settings
 
-Tap **Level** to display tilt in degrees. The number turns green within one degree of horizontal or vertical alignment.
+Tap **Level** to align the moving center line with the two fixed marks. For overhead shots, center the bubble in the ring. The guide turns green within one degree of alignment.
 
-Tap **Output** at the top left to see the file framing without the grid, monitoring LUT, magnifier, desqueeze, scopes or exposure overlays. Tap **Monitor** to restore monitoring aids. Focus magnification resets when switching views or reopening the camera. Direct Log previews the RAW shader output before and during recording, including the selected gamut, transfer and baked LUT. Idle processing is capped at 20 fps. If the processed feed stalls, the camera feed is used until it recovers. Bayer files have no single rendered appearance. Phones without a sensor-aspect preview stream may still crop the field of view.
+Tap **Output** at the top left to see the file framing without the grid, monitoring LUT, magnifier, desqueeze, scopes or exposure overlays. Tap **Monitor** for normal camera color and monitoring aids. Focus magnification resets when switching views or reopening the camera. In Direct Log, **Output** previews the RAW shader output before and during recording, including the selected gamut, transfer and baked LUT. Idle processing is capped at 20 fps. If the processed feed stalls, the camera feed is used until it recovers. Bayer files have no single rendered appearance. Phones without a sensor-aspect preview stream may still crop the field of view.
 
 Manual ISO and shutter persist together. Choose **Auto** to clear both. Supported preferences including manual focus, torch and background recording survive reopening. Zoom is remembered per camera. Exposure is bounded by the current lens and frame interval. Temporary holds, taps and recording state do not restart with the app.
 
@@ -26,7 +26,7 @@ Manual ISO and shutter persist together. Choose **Auto** to clear both. Supporte
 2. Select lens, resolution and frame rate. In General Settings choose the storage reserve, record locks and background behavior. Run the 10-second preflight before using a new configuration.
 3. For Direct Log, open Color and select the transfer first. Choose **S-Log3 → Sony S-Gamut3** for the non-Cine primaries or **ARRI LogC3 · EI 800 → ARRI Wide Gamut 3**. See [all 14 spaces, 21 transfers and Resolve setup](COLOR.md).
 4. In Direct Log, **Color → Noise reduction** offers Off, Low and High. Low is the initial setting for 720p and 1080p through 30 fps. Other sizes start at Off. A saved selection takes priority. The edge-aware filter acts on same-color sensor samples before the curve and LUT. RAW files retain their Bayer samples. A baked LUT changes file pixels. A monitor LUT only changes the display.
-5. Record a short take and inspect the saved file. Video goes to Movies/TurtleCam. Direct Log and RAW go to Download/TurtleCam. Keep metadata, audio and motion sidecars with the take.
+5. Record a short take and inspect the saved file. Video goes to Movies/TurtleCam. Direct Log and RAW go to Download/TurtleCam. Keep the matching CSV with Bayer RAW files for development. Motion logging defaults to off and is available for RAW Video. Video and Direct Log save MP4 without CSV sidecars.
 
 ## Before recording
 
@@ -62,7 +62,7 @@ Use a new recovery path. The RAW tool stops at the first unreadable record and k
 
 ## Laptop recording
 
-Download [remote_capture.py](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.6/remote_capture.py) on a trusted computer with Python 3 and ADB on PATH or in ANDROID_HOME. Run `python remote_capture.py serve --serial SERIAL --manual-pair --output build/remote-captures`. Import the generated pairing file through **Pair laptop** in General Settings. Keep the token and local URL private. Open the dashboard, choose RAW Video, RAW10 and the paired laptop destination. Monitor traffic is separate from capture. The dashboard offers full RGBA preview and a lower-bandwidth 320 × 180 option.
+Download [remote_capture.py](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.7/remote_capture.py) on a trusted computer with Python 3 and ADB on PATH or in ANDROID_HOME. Run `python remote_capture.py serve --serial SERIAL --manual-pair --output build/remote-captures`. Import the generated pairing file through **Pair laptop** in General Settings. Keep the token and local URL private. Open the dashboard, choose RAW Video, RAW10 and the paired laptop destination. Monitor traffic is separate from capture. The dashboard offers full RGBA preview and a lower-bandwidth 320 × 180 option.
 
 ## Documentation
 

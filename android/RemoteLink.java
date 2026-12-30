@@ -55,7 +55,7 @@ final class RemoteLink implements AutoCloseable {
                         case "SNAP":out.println(capture.snapshot());break;
                         case "CMD":
                             int cmd=Integer.parseInt(args[1]);
-                            if(cmd<0 || (cmd>14 && cmd<1000) || (cmd>=8600 && cmd<100000) || cmd>300000){out.println("INVALID");break;}
+                            if(cmd<0 || (cmd>15 && cmd<1000) || (cmd>=8600 && cmd<100000) || cmd>300000){out.println("INVALID");break;}
                             capture.exchange(cmd);out.println("OK");break;
                         case "FOCUS":
                             int x=Integer.parseInt(args[1]),y=Integer.parseInt(args[2]);

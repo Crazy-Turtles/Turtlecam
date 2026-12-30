@@ -18,8 +18,15 @@ pub fn bar(s: &Snapshot, compact: bool, cx: &mut Context<Deck>) -> Div {
     .enumerate()
     {
         if i == 0 {
-            bar = bar.child(button(95, "Level", cx, |d| d.send(15))
-                .when(s.level_on, |el| el.bg(rgba(SELECT))));
+            let label = match (s.level_on, s.tilt) {
+                (false, _) => "Level".to_owned(),
+                (true, 90) => "Tilt".to_owned(),
+                _ => format!("{}°", s.tilt),
+            };
+            bar = bar.child(button(95, label, cx, |d| d.send(15))
+                .when(s.level_on, |el| el.bg(rgba(SELECT))
+                    .text_color(rgb(if s.tilt.abs() <= 1 { 0x51ed88 } else { ACCENT }))));
+
             bar = bar.child(button(10, if s.output_preview { "Monitor" } else { "Output" }, cx, |d| d.send(14))
                 .when(s.output_preview, |el| el.bg(rgba(SELECT))));
             continue;

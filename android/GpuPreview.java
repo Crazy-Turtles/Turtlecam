@@ -48,7 +48,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
     boolean visibleForMonitor(){return !hidden && valid;}
     boolean hasLiveMonitor(){
-        return fromRaw && valid && uploadedAt>0 && android.os.SystemClock.elapsedRealtime()-uploadedAt<150;
+        return clean && fromRaw && valid && uploadedAt>0 && android.os.SystemClock.elapsedRealtime()-uploadedAt<150;
     }
     private boolean useProcessed;
     synchronized void resetMonitor(){
@@ -104,7 +104,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
     private final ByteBuffer meterPixels=ByteBuffer.allocateDirect(32*18*4);
     boolean sensorClip(){
         long now=android.os.SystemClock.elapsedRealtime();
-        return (fromRaw && uploadedAt>0 && now-uploadedAt<500) || (rawMask && now-maskAt<500);
+        return (clean && fromRaw && uploadedAt>0 && now-uploadedAt<500) || (rawMask && now-maskAt<500);
     }
     synchronized void rawMask(ByteBuffer mask,int w,int h,int permille){
         if(hidden || !clipping)return;
@@ -133,7 +133,10 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         glUniform1i(glGetUniformLocation(program,"clip"),!clipping?0:useProcessed?1:sensorClip()?2:3);
         glActiveTexture(GL_TEXTURE0);
     }
-    volatile boolean clean;
+    volatile boolean clean,levelEnabled;
+    volatile int tilt=90;
+    volatile boolean bubble;
+    volatile float bubbleX,bubbleY;
     volatile Framing framing=new Framing(1,1,1,1,1,1,1,false);
     int effectiveMagnify(){return clean?1:magnify;}
     volatile int frameX,frameW,frameH;
@@ -232,7 +235,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
     private static final String FRAGMENT=
         "#extension GL_OES_EGL_image_external : require\n"+
         "precision mediump float; varying vec2 uv; uniform samplerExternalOES feed;uniform sampler2D logImage;uniform int useLog;"+
-        "uniform sampler2D maskTex,lut;uniform int clip;uniform highp float dim;uniform highp vec3 domainMin,domainMax;uniform int mode; uniform vec2 pixel; varying vec2 screen;uniform vec4 tuning;uniform vec4 lines;uniform float lookAmount;"+
+        "uniform vec4 horizon;uniform vec3 bubbleGuide;uniform sampler2D maskTex,lut;uniform int clip;uniform highp float dim;uniform highp vec3 domainMin,domainMax;uniform int mode; uniform vec2 pixel; varying vec2 screen;uniform vec4 tuning;uniform vec4 lines;uniform float lookAmount;"+
         "float y(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}"+
         "vec3 source(vec2 p){return useLog==1?texture2D(logImage,p).rgb:texture2D(feed,p).rgb;}float sampleY(vec2 d){return y(source(uv+d*pixel));}"+
         "void main(){vec3 c=source(uv);float rawWhite=max(max(c.r,c.g),c.b);if(clip==4){gl_FragColor=vec4(step(.98,rawWhite));return;}c.g*=1.-tuning.z;"+
@@ -249,6 +252,21 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         "vec2 d=abs(screen-.5);"+
         "if(lines.x>0.){vec2 a=abs(fract(screen*lines.x+.5)-.5)/lines.x;if(min(a.x,a.y)<.0015)c=mix(c,vec3(1.),.55);}"+
         "if(lines.y>0. && (d.y>.5*lines.z/lines.y || d.x>.5*lines.y/lines.z))c*=.25;"+
+        "if(horizon.w>0.){"+
+        "vec2 p=(screen-.5)*horizon.xy;float unit=min(horizon.x,horizon.y);"+
+        "if(bubbleGuide.z>0.){"+
+        "float ring=abs(length(p)-.056*unit);float ball=length(p-.16*unit*bubbleGuide.xy);"+
+        "if(ring<.007*unit || ball<.026*unit)c=vec3(.02);"+
+        "if(ring<.003*unit)c=vec3(1.);"+
+        "if(ball<.021*unit)c=horizon.w==2.?vec3(.15,1.,.4):vec3(1.,.76,.18);"+
+        "}else{"+
+        "vec2 q=vec2(dot(p,vec2(cos(horizon.z),sin(horizon.z))),dot(p,vec2(-sin(horizon.z),cos(horizon.z))));"+
+        "bool fixedMark=abs(p.x)>.16*unit && abs(p.x)<.245*unit;"+
+        "float dist=fixedMark?abs(p.y):unit;"+
+        "if(horizon.w<3. && abs(q.x)<.145*unit)dist=min(dist,abs(q.y));"+
+        "if(dist<.006*unit)c=vec3(.02);"+
+        "if(dist<.003*unit)c=horizon.w==2.?vec3(.15,1.,.4):fixedMark?vec3(1.):vec3(1.,.76,.18);"+
+        "}}"+
         "gl_FragColor=vec4(c,1.);}";
     private void initScope(){
         scopeOverlay=glCreateProgram();
@@ -393,7 +411,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
                 // A fresh processed frame already schedules a draw that drains the ISP texture.
                 // Keep draining even when the compute pipeline falls behind.
                 pending.set(true);
-                if(!fromRaw || android.os.SystemClock.elapsedRealtime()-receivedAt>55)requestRender();
+                if(!clean || !fromRaw || android.os.SystemClock.elapsedRealtime()-receivedAt>55)requestRender();
             });
             Log.i("TurtleCam","Preview GPU "+glGetString(GL_RENDERER));
             resumePending=false;
@@ -463,7 +481,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
             }else {uploadedAt=0;allocatedWidth=allocatedHeight=0;}
             }finally{frameFree.set(true);}
         }
-        useProcessed=fromRaw && uploadedAt>0 && android.os.SystemClock.elapsedRealtime()-uploadedAt<500;
+        useProcessed=output && fromRaw && uploadedAt>0 && android.os.SystemClock.elapsedRealtime()-uploadedAt<500;
         }
         // The processed monitor already contains the encoder crop.
         if(!useProcessed){
@@ -512,6 +530,11 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         boolean gradeCustom=output;
         glUniform4f(lines,gradeCustom?0:grid==0?0:grid==1?3:grid==2?2:4,gradeCustom?0:guide==0?0:guide==1?2.39f:guide==2?1.85f:1f,(float)frameW/Math.max(1,frameH),0);
         glUniform2f(step,1f/(useProcessed?monitorWidth:width),1f/(useProcessed?monitorHeight:height));
+        glUniform3f(glGetUniformLocation(program,"bubbleGuide"),bubbleX,bubbleY,bubble?1:0);
+        int angleError=tilt;
+        float guideState=!levelEnabled?0:angleError==90?3:Math.abs(angleError)<=1?2:1;
+        glUniform4f(glGetUniformLocation(program,"horizon"),frameW,frameH,
+            (float)Math.toRadians(angleError),guideState);
         glUniform1i(mode,output?0:monitor);
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
         if(!glOk("Preview draw")){uploadedAt=0;useProcessed=false;}

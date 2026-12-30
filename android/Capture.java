@@ -393,7 +393,7 @@ public final class Capture extends NativeActivity {
         boolean video=videoCounters;
         if(video && warning.isEmpty() && videoDrops>0)warning="Video · "+videoDrops+" estimated drops";
         if(warning.isEmpty() && (status&255)==8)warning=bayerGraph+" "+heatLabel;
-        return status+";"+iso+";"+shutterUs+";"+manualIso+";"+manualUs+";"+lowIso+";"+highIso+";"+lowUs+";"+highUs+";"+(video?videoFrames:rawSize==null?-1:rawCount)+";"+burstLength+";"+rawResult+";"+freeMinutes+";"+level+";"+warning+";"+(video?videoSeconds:rawSeconds)+";"+remainingSeconds+";"+(video?videoDrops:rawDropped)+";"+focusState+";"+measuredRate+";-4,"+measuredFps+","+preview.clipPermille+","+(preview.sensorClip()?1:0)+","+(heldIso>0 || fallbackLock?1:0)+";-6,"+(controls.convert25?1:0)+";-5,"+uiCheck+";-10,"+(controls.prefs.getBoolean("muteDropWarning",false)?1:0)+";-15,"+(showLevel?1:0)+";-14,"+(preview.clean?1:0)+";-13,"+clipThumbnail+";-12,"+(hasRecommended?1:0)+";-11,"+Math.max(0,(recordDeadline-SystemClock.elapsedRealtime()+999)/1000)+";-7,"+physicalAngle+","+((physicalAngle-angleAtRecord+360)%360)+";-9,"+batteryPercent+","+Math.round(heatForecast*100)+","+(Float.isFinite(heatForecast)?1:0)+";"+menu;
+        return status+";"+iso+";"+shutterUs+";"+manualIso+";"+manualUs+";"+lowIso+";"+highIso+";"+lowUs+";"+highUs+";"+(video?videoFrames:rawSize==null?-1:rawCount)+";"+burstLength+";"+rawResult+";"+freeMinutes+";"+level+";"+warning+";"+(video?videoSeconds:rawSeconds)+";"+remainingSeconds+";"+(video?videoDrops:rawDropped)+";"+focusState+";"+measuredRate+";-4,"+measuredFps+","+preview.clipPermille+","+(preview.sensorClip()?1:0)+","+(heldIso>0 || fallbackLock?1:0)+";-6,"+(controls.convert25?1:0)+";-5,"+uiCheck+";-10,"+(controls.prefs.getBoolean("muteDropWarning",false)?1:0)+";-15,"+(showLevel?1:0)+","+preview.tilt+";-14,"+(preview.clean?1:0)+";-13,"+clipThumbnail+";-12,"+(hasRecommended?1:0)+";-11,"+Math.max(0,(recordDeadline-SystemClock.elapsedRealtime()+999)/1000)+";-7,"+physicalAngle+","+((physicalAngle-angleAtRecord+360)%360)+";-9,"+batteryPercent+","+Math.round(heatForecast*100)+","+(Float.isFinite(heatForecast)?1:0)+";"+menu;
     }
     private String lensLabels="";
     private volatile int measuredFps;
@@ -572,6 +572,7 @@ public final class Capture extends NativeActivity {
         hasRecommended=true;
     }
     private void option(int key,int index){
+        if(key==42 && controls.mode()!=Profile.RAW)return;
         if(recordDeadline!=0){
             recordDeadline=0;
             queue.removeCallbacks(countdownStart);
@@ -1050,18 +1051,45 @@ public final class Capture extends NativeActivity {
     private static final long VIDEO_SEGMENT_BYTES=2L*1024*1024*1024;
     private Size size,viewSize;
     private int rotation;
-    private android.widget.TextView levelView;
     private volatile boolean showLevel;
-    private int lastTilt=Integer.MIN_VALUE;
+    private boolean gravityActive;
+    private final android.hardware.SensorEventListener levelSensor=new android.hardware.SensorEventListener(){
+        public void onAccuracyChanged(android.hardware.Sensor sensor,int accuracy){}
+        public void onSensorChanged(android.hardware.SensorEvent event){
+            float x=event.values[0],y=event.values[1],z=event.values[2];
+            float xy=(float)Math.hypot(x,y);
+            if(xy<.01f && Math.abs(z)<.01f)return;
+            double flatAngle=Math.toDegrees(Math.atan2(xy,Math.abs(z)));
+            preview.bubble=flatAngle<(preview.bubble?28:23);
+            if(preview.bubble){
+                double rotation=Math.toRadians(getDisplay().getRotation()*90);
+                float factor=(float)(Math.min(1,flatAngle/15)/Math.max(xy,.001f));
+                preview.bubbleX=factor*(float)(x*Math.cos(rotation)-y*Math.sin(rotation));
+                preview.bubbleY=factor*(float)(x*Math.sin(rotation)+y*Math.cos(rotation));
+                preview.tilt=(int)Math.round(flatAngle);
+            }else{
+                int angle=(int)Math.round(Math.toDegrees(Math.atan2(-x,y)));
+                preview.tilt=(angle+405)%90-45;
+            }
+            if(showLevel)preview.requestRender();
+        }
+    };
+    private void updateLevelSensor(){
+        android.hardware.SensorManager sensors=getSystemService(android.hardware.SensorManager.class);
+        sensors.unregisterListener(levelSensor);
+        gravityActive=false;
+        if(!foreground || !showLevel)return;
+        android.hardware.Sensor sensor=sensors.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY);
+        if(sensor==null)sensor=sensors.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER);
+        gravityActive=sensor!=null && sensors.registerListener(levelSensor,sensor,50000);
+    }
     private void displayTilt(int angle){
-        if(!showLevel || levelView==null)return;
-        int tilt=angle<0?Integer.MIN_VALUE:(angle+45)%90-45;
-        if(lastTilt==tilt)return;
-        lastTilt=tilt;
-        boolean known=angle>=0;
-        levelView.setText(known?tilt+"°":"—");
-        levelView.setTextColor(known && Math.abs(tilt)<=1?0xff51ed88:0xffffffff);
-        levelView.setRotation(known?-tilt:0);
+        if(preview==null)return;
+        int tilt=angle<0?90:(angle+45)%90-45;
+        if(preview.tilt!=tilt){
+            preview.tilt=tilt;
+            if(showLevel)preview.requestRender();
+        }
     }
     private volatile int physicalAngle,angleAtRecord;
     private android.view.OrientationEventListener orientationSensor;
@@ -1324,10 +1352,13 @@ public final class Capture extends NativeActivity {
             case 15:runOnUiThread(()->{
                 showLevel=!showLevel;
                 controls.prefs.edit().putBoolean("showLevel",showLevel).apply();
-                levelView.setVisibility(showLevel?0:8);
+                preview.levelEnabled=showLevel;
+                updateLevelSensor();
+                preview.requestRender();
             });break;
             case 14:queue.post(()->{
                 preview.clean=!preview.clean;
+                if(!preview.clean)closeIdleRenderer();
                 controls.values.put(29,0);
                 updateMenu();
                 controls.prefs.edit().putBoolean("outputPreview",preview.clean).apply();
@@ -1430,7 +1461,7 @@ public final class Capture extends NativeActivity {
         super.onCreate(b);
         orientationSensor=new android.view.OrientationEventListener(this){
             @Override public void onOrientationChanged(int angle){
-                displayTilt(angle);
+                if(!gravityActive)displayTilt(angle);
                 if(angle!=ORIENTATION_UNKNOWN)physicalAngle=Profile.snapAngle(physicalAngle,angle);
             }
         };
@@ -1457,15 +1488,8 @@ public final class Capture extends NativeActivity {
         catch(java.io.IOException e){if(controls.prefs.getInt("c43",0)==2)controls.prefs.edit().remove("c43").apply();}
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-1);
         addContentView(preview,lp);
-        levelView=new android.widget.TextView(this);
-        levelView.setGravity(android.view.Gravity.CENTER);
-        levelView.setTextSize(16);
-        levelView.setText("—");
-        levelView.setBackgroundColor(0x88000000);
         showLevel=controls.prefs.getBoolean("showLevel",false);
-        levelView.setVisibility(showLevel?0:8);
-        float density=getResources().getDisplayMetrics().density;
-        addContentView(levelView,new FrameLayout.LayoutParams((int)(88*density),(int)(34*density),android.view.Gravity.CENTER));
+        preview.levelEnabled=showLevel;
         getSystemService(android.hardware.display.DisplayManager.class).registerDisplayListener(displayListener,queue);
         getWindow().getDecorView().addOnLayoutChangeListener((v,l,t,r,bottom,ol,ot,or,ob)->{
             if(r-l!=or-ol || bottom-t!=ob-ot)queue.post(this::resizePreview);
@@ -1532,11 +1556,11 @@ public final class Capture extends NativeActivity {
             Updater.prompt(this,version);
         }
     }
-    @Override public void onResume(){super.onResume();orientationSensor.enable();foreground=true;preview.onResume();showUpdate();
+    @Override public void onResume(){super.onResume();orientationSensor.enable();foreground=true;updateLevelSensor();preview.onResume();showUpdate();
         if(!checkedUpdates && (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)==0)
             Updater.check(this);
     }
-    @Override public void onPause(){orientationSensor.disable();WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=-1f;getWindow().setAttributes(p);foreground=false;hasSurface=false;preview.setPreserveEGLContextOnPause(backgroundTake);preview.onPause();queue.post(()->{if(!backgroundTake)releaseInput();});super.onPause();}
+    @Override public void onPause(){orientationSensor.disable();WindowManager.LayoutParams p=getWindow().getAttributes();p.screenBrightness=-1f;getWindow().setAttributes(p);foreground=false;updateLevelSensor();hasSurface=false;preview.setPreserveEGLContextOnPause(backgroundTake);preview.onPause();queue.post(()->{if(!backgroundTake)releaseInput();});super.onPause();}
     @Override public void onDestroy(){getSystemService(android.hardware.display.DisplayManager.class).unregisterDisplayListener(displayListener);watchdog.removeCallbacksAndMessages(null);if(remoteLink!=null)remoteLink.close();queue.post(this::closeCamera);worker.quitSafely();relayWorker.quitSafely();super.onDestroy();}
     @Override public void onRequestPermissionsResult(int code,String[] p,int[] r){
         super.onRequestPermissionsResult(code,p,r);
@@ -1958,7 +1982,7 @@ public final class Capture extends NativeActivity {
         Image frame=idleImage;
         idleImage=null;
         try{
-            if(ts<nextIdleFrame || !foreground || !preview.visibleForMonitor())return;
+            if(!preview.clean || ts<nextIdleFrame || !foreground || !preview.visibleForMonitor())return;
             nextIdleFrame=ts+50000000L;
             if(idleRenderer==null)openIdleRenderer();
             idleRenderer.renderPreview(frame,meta);
@@ -2020,7 +2044,7 @@ public final class Capture extends NativeActivity {
                         if(take){recorder.start();beginStats();}
                         repeat();
                         if(take){
-                            videoStartMs=SystemClock.elapsedRealtime();closedBytes=0;recording=true;if(!videoPilot)armSignal();queue.post(drainVideo);if(videoPilot)queue.postDelayed(completePilot,10000);if(!videoPilot && controls.get(42)==1)motion.start(Capture.this,takeStem);publish(3);
+                            videoStartMs=SystemClock.elapsedRealtime();closedBytes=0;recording=true;if(!videoPilot)armSignal();queue.post(drainVideo);if(videoPilot)queue.postDelayed(completePilot,10000);publish(3);
                             if(intervalTarget!=null){nextSample=SystemClock.uptimeMillis();queue.post(sample);}
                         }
                         else {publish(saved?5:1);if(!saved)runHardwareCheck();}
@@ -2331,14 +2355,17 @@ public final class Capture extends NativeActivity {
             file.put(MediaStore.Downloads.RELATIVE_PATH,"Download/TurtleCam");
             file.put(MediaStore.Downloads.IS_PENDING,1);
             rawUri=getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,file);
-            if(controls.get(42)==1)motion.start(this,stem);
+            if(!encode && controls.get(42)==1)motion.start(this,stem);
             rawFd=getContentResolver().openFileDescriptor(rawUri,encode?"rw":"w");
-            report=new ShotReport(getContentResolver());
+            if(!encode){
+                report=new ShotReport(getContentResolver());
                 report.cropTop=(rawSize.getHeight()-cropHeight)/2;
                 report.sensorHeight=rawSize.getHeight();
-                report.convert25=convert25;report.nominalFps=!encode && !remoteRaw && controls.get(34)>0?0:requestedRate;
-            report.lutName=bakeLook?selectedLut.name:"";
-            try{report.open(stem,characteristics,(rotation+extraRotation())%360);}catch(Exception e){discardReport(e);}
+                report.convert25=convert25;
+                report.nominalFps=controls.get(34)>0?0:requestedRate;
+                try{report.open(stem,characteristics,(rotation+extraRotation())%360);}
+                catch(Exception e){discardReport(e);}
+            }
             }
             if(encode){
                 encoder=new RawEncoder();
