@@ -17,7 +17,11 @@ pub fn bar(s: &Snapshot, compact: bool, cx: &mut Context<Deck>) -> Div {
     .into_iter()
     .enumerate()
     {
-        if i == 0 { continue; }
+        if i == 0 {
+            bar = bar.child(button(10, if s.output_preview { "Monitor" } else { "Output" }, cx, |d| d.send(14))
+                .when(s.output_preview, |el| el.bg(rgba(SELECT))));
+            continue;
+        }
         let mut item = button(10 + i, if i == 3 { "COLOR" } else { "" }, cx, move |d| {
             d.open(p);
         });

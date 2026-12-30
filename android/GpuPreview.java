@@ -133,12 +133,16 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         glUniform1i(glGetUniformLocation(program,"clip"),!clipping?0:useProcessed?1:sensorClip()?2:3);
         glActiveTexture(GL_TEXTURE0);
     }
+    volatile boolean clean;
+    volatile Framing framing=new Framing(1,1,1,1,1,1,1,false);
+    int effectiveMagnify(){return clean?1:magnify;}
     volatile int frameX,frameW,frameH;
     volatile float stretch=1f;
     private void fitFrame(){
         int w=useProcessed?monitorWidth:width,h=useProcessed?monitorHeight:height;
         if(w<=0 || h<=0)return;
-        double ratio=(degrees%180==0?(double)w/h:(double)h/w)*stretch;
+        double aspect=useProcessed?(double)w/h:framing.aspect;
+        double ratio=(degrees%180==0?aspect:1/aspect)*(clean?1:stretch);
         int fit=Math.min(getWidth(),(int)Math.round(getHeight()*ratio));
         frameX=(getWidth()-fit)/2;
         frameW=fit;
@@ -418,7 +422,8 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         glUseProgram(program);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_EXTERNAL_OES,texture);
-        int kind=scopeProgram==0?0:scope;
+        boolean output=clean;
+        int kind=output || scopeProgram==0?0:scope;
         camera.getTransformMatrix(matrix);
         // Camera2 can include a producer rotation. Keep the crop in buffer
         // coordinates and apply the sensor/display rotation exactly once.
@@ -436,9 +441,9 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
             android.opengl.Matrix.translateM(matrix,0,-.5f,-.5f,0);
         }
         if(!logged){logged=true;Log.i("TurtleCam","Transform "+java.util.Arrays.toString(matrix)+" degrees="+degrees+" viewport="+frameW+"x"+frameH);}
-        glUniformMatrix4fv(transform,1,false,matrix,0);
+
         glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
-        glUniform1f(flip,1f/magnify);
+        glUniform1f(flip,1f/effectiveMagnify());
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D,rawTexture);
         synchronized(this){
@@ -460,10 +465,19 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         useProcessed=fromRaw && uploadedAt>0 && android.os.SystemClock.elapsedRealtime()-uploadedAt<500;
         }
+        // The processed monitor already contains the encoder crop.
+        if(!useProcessed){
+            Framing f=framing;
+            matrix[0]*=f.streamX;matrix[4]*=f.streamX;
+            matrix[1]*=f.streamY;matrix[5]*=f.streamY;
+            matrix[12]=cx-.5f*(matrix[0]+matrix[4]);
+            matrix[13]=cy-.5f*(matrix[1]+matrix[5]);
+        }
+        glUniformMatrix4fv(transform,1,false,matrix,0);
         fitFrame();
         bindMonitor(program);
         Lut current=look>=6?displayLut:custom;
-        boolean useGrade=(look==2 || look>=6) && current!=null && !(useProcessed && baked);
+        boolean useGrade=!output && (look==2 || look>=6) && current!=null && !(useProcessed && baked);
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D,atlas);
         if(current!=null && current!=uploaded){
@@ -472,7 +486,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         glActiveTexture(GL_TEXTURE0);
 
-        glUniform4f(tuning,threshold,strength==0?1f:strength==1?.5f:strength==2?1.6f:2.5f,tint*.01f,look);
+        glUniform4f(tuning,threshold,strength==0?1f:strength==1?.5f:strength==2?1.6f:2.5f,output?0:tint*.01f,output?0:look);
         glUniform1f(lookAmount,lookStrength*.01f);
         glUniform1i(glGetUniformLocation(program,"lut"),1);
         glUniform1f(glGetUniformLocation(program,"dim"),useGrade?current.size:0);
@@ -494,10 +508,11 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
             clipPermille=Math.round(hits*1000f/576);
             glBindFramebuffer(GL_FRAMEBUFFER,0);fitFrame();bindMask();
         }
-        boolean gradeCustom=false;
+        if(output)glUniform1i(glGetUniformLocation(program,"clip"),0);
+        boolean gradeCustom=output;
         glUniform4f(lines,gradeCustom?0:grid==0?0:grid==1?3:grid==2?2:4,gradeCustom?0:guide==0?0:guide==1?2.39f:guide==2?1.85f:1f,(float)frameW/Math.max(1,frameH),0);
         glUniform2f(step,1f/(useProcessed?monitorWidth:width),1f/(useProcessed?monitorHeight:height));
-        glUniform1i(mode,monitor);
+        glUniform1i(mode,output?0:monitor);
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
         if(!glOk("Preview draw")){uploadedAt=0;useProcessed=false;}
         else renderedFrames.incrementAndGet();

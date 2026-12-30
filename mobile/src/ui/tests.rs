@@ -42,3 +42,13 @@ fn live_settings_preserve_recording_configuration() {
     s.v[72] = 0;
     assert!(Setting::Zoom.enabled(&s).is_ok());
 }
+
+#[test]
+fn output_preview_is_independent_of_camera_mode() {
+    let base = "257;400;16666;400;16666;50;3200;100;30000;0;0;0;45;0;;0;0;0;0;0;72,5,0,1,2,3,4,5;";
+    assert!(!Snapshot::parse(base).output_preview);
+    let s = Snapshot::parse(&format!("{base}-14,1;"));
+    assert!(s.output_preview);
+    assert_eq!(s.manual_iso, 400);
+    assert_eq!(s.v[72], 5);
+}

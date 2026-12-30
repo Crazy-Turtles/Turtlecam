@@ -121,10 +121,10 @@ public final class JoinService extends IntentService {
         final MessageDigest digest=MessageDigest.getInstance("SHA-256");
         long count,last=-1;
         Track()throws Exception{}
-        void accept(ByteBuffer data,long pts)throws IOException{
+        void accept(long pts)throws IOException{
             if(pts<=last)throw new IOException("Non-increasing timestamp");
             last=pts;count++;
-            digest.update(data.duplicate());
+
         }
     }
     private long reserve;
@@ -190,9 +190,17 @@ public final class JoinService extends IntentService {
     }
     private Track[] tracks;
     private MediaFormat[] formats;
-    private ByteBuffer buffer=ByteBuffer.allocateDirect(1024*1024);
+    // Let the extractor/muxer and SHA-256 consume the same direct packets concurrently.
+    // Wait before reusing a slot and before comparing (or publishing) either digest.
+    private final ByteBuffer[] buffers=new ByteBuffer[3];
+    private final java.util.concurrent.Future<?>[] pending=new java.util.concurrent.Future<?>[3];
+    private void await(int slot)throws Exception{
+        if(pending[slot]!=null){pending[slot].get();pending[slot]=null;}
+    }
     private void copy(Uri uri,MediaMuxer mux,boolean first,long start)throws Exception{
         MediaExtractor reader=new MediaExtractor();
+        java.util.concurrent.ExecutorService hashes=java.util.concurrent.Executors.newSingleThreadExecutor();
+        int slot=0;
         try{
             reader.setDataSource(this,uri,null);
             int n=reader.getTrackCount();
@@ -222,13 +230,25 @@ public final class JoinService extends IntentService {
                 int i=reader.getSampleTrackIndex();
                 long size=reader.getSampleSize();
                 if(size<=0 || size>64L<<20)throw new IOException("Invalid packet");
-                if(buffer.capacity()<size)buffer=ByteBuffer.allocateDirect((int)size);
+                slot=(slot+1)%buffers.length;
+                await(slot);
+                // Keep unusually large keyframes out of the retained buffer pool.
+                boolean large=size>4*1024*1024;
+                if(!large && (buffers[slot]==null || buffers[slot].capacity()<size))
+                    buffers[slot]=ByteBuffer.allocateDirect(Math.max(1024*1024,(int)size));
+                ByteBuffer buffer=large?ByteBuffer.allocateDirect((int)size):buffers[slot];
                 buffer.clear();
                 if(reader.readSampleData(buffer,0)!=size)throw new IOException("Short read");
                 buffer.position(0).limit((int)size);
                 // SyncAudio emits continuous AAC-LC blocks, even across muxer rollovers.
                 long pts=mux!=null && i==audio?tracks[i].count*1024000000L/rate:start+reader.getSampleTime();
-                tracks[i].accept(buffer,pts);
+                Track track=tracks[i];
+                track.accept(pts);
+                ByteBuffer packet=buffer.duplicate();
+                if(large || i==audio){
+                    if(large && i!=audio)for(int j=0;j<pending.length;j++)await(j);
+                    track.digest.update(packet);
+                }else pending[slot]=hashes.submit(()->track.digest.update(packet));
                 if(mux!=null){
                     if(tracks[i].count%128==1)space(0);
                     info.set(0,(int)size,pts,reader.getSampleFlags()&MediaExtractor.SAMPLE_FLAG_SYNC);
@@ -236,6 +256,13 @@ public final class JoinService extends IntentService {
                 }
                 reader.advance();
             }
-        }finally{reader.release();}
+            for(int j=0;j<pending.length;j++)await(j);
+        }finally{
+            hashes.shutdown();
+            reader.release();
+            for(int j=0;j<pending.length;j++){
+                if(pending[j]!=null){buffers[j]=null;pending[j]=null;}
+            }
+        }
     }
 }

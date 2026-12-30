@@ -1,14 +1,22 @@
-# TurtleCam 0.1.4
+# TurtleCam 0.1.5
 
 <img src="cam_logo.jpeg" width="112" alt="TurtleCam">
 
-**[Download the signed APK](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.4/TurtleCam-0.1.4-arm64-v8a.apk)** · [Release notes and SHA-256](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.1.4) · [Test results](STATUS.md)
+**[Download the signed APK](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.5/TurtleCam-0.1.5-arm64-v8a.apk)** · [Release notes and SHA-256](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.1.5) · [Test results](STATUS.md)
 
 TurtleCam records ordinary video, Bayer RAW and 10-bit HEVC developed from the sensor on Android. Camera2 runs capture, Rust handles RAW processing and GPUI draws the controls.
 
 ## Install
 
 Use an ARM64 phone with Android 13 or later. Open the APK, allow installation from your browser or file manager if prompted, then grant camera access. Allow the microphone for sound and notifications for background Stop. The GitHub builds use the same signing certificate. A development build with a different signature cannot update in place. Preserve media and private data before changing channels.
+
+From 0.1.5, release builds check the latest stable GitHub release on launch. A newer ARM64 APK downloads to private cache. TurtleCam checks the GitHub SHA-256 digest, package name, version and installed signing certificate before offering **Install** or **Later**. Android may ask you to allow installations from TurtleCam. Installation always needs your approval. If offline, reopen the app when connected. Older builds need the first update by hand.
+
+## Framing and settings
+
+Tap **Output** at the top left to see the file framing without the grid, monitoring LUT, magnifier, desqueeze, scopes or exposure overlays. Tap **Monitor** to restore them. The idle camera feed approximates color. During Direct Log recording the processed monitor shows the encoder image, including a baked LUT. If the processed feed stalls, the camera feed is used until it recovers. Bayer files have no single rendered appearance. Phones without a sensor-aspect preview stream may still crop the field of view.
+
+Manual ISO and shutter persist together. Choose **Auto** to clear both. Supported preferences including manual focus, torch and background recording survive reopening. Zoom is remembered per camera. Exposure is bounded by the current lens and frame interval. Temporary holds, taps and recording state do not restart with the app.
 
 ## First take
 
@@ -52,7 +60,7 @@ Use a new recovery path. The RAW tool stops at the first unreadable record and k
 
 ## Laptop recording
 
-Download [remote_capture.py](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.4/remote_capture.py) on a trusted computer with Python 3 and ADB on PATH or in ANDROID_HOME. Run `python remote_capture.py serve --serial SERIAL --manual-pair --output build/remote-captures`. Import the generated pairing file through **Pair laptop** in General Settings. Keep the token and local URL private. Open the dashboard, choose RAW Video, RAW10 and the paired laptop destination. Monitor traffic is separate from capture. The dashboard offers full RGBA preview and a lower-bandwidth 320 × 180 option.
+Download [remote_capture.py](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.5/remote_capture.py) on a trusted computer with Python 3 and ADB on PATH or in ANDROID_HOME. Run `python remote_capture.py serve --serial SERIAL --manual-pair --output build/remote-captures`. Import the generated pairing file through **Pair laptop** in General Settings. Keep the token and local URL private. Open the dashboard, choose RAW Video, RAW10 and the paired laptop destination. Monitor traffic is separate from capture. The dashboard offers full RGBA preview and a lower-bandwidth 320 × 180 option.
 
 ## Documentation
 

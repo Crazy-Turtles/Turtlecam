@@ -1,5 +1,12 @@
 # TurtleCam changes
 
+## 0.1.5
+
+- Match the idle viewfinder and focus coordinates to the selected sensor crop. Add Output / Monitor on the phone and paired controller.
+- Restore manual exposure, focus, torch, background recording, inversion and output preview on launch.
+- Overlap SHA-256 verification with MP4 packet processing using a bounded pool. Keep the second read and all publication checks.
+- Download newer stable GitHub APKs in release builds and prompt for installation after digest and signing checks.
+
 ## 0.1.4
 
 - Update exposure, focus, white balance and monitoring on the live capture request. Preserve the active sensor session in RAW and Direct Log.

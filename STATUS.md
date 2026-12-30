@@ -1,3 +1,11 @@
+# TurtleCam 0.1.5
+
+The signed ARM64 APK installed over 0.1.4 on the SM8475. On the first candidate, ISO 400 and 16,666 µs shutter survived a process restart. Switching to Auto cleared both manual values. On the final build I toggled Output through the paired connection and compared idle and recording screenshots. The grid disappeared and the 4K scene boundaries closely matched. Idle color comes from the ISP. This was a visual check, without a decoded-file comparison. ADB tap injection was unavailable.
+
+The final build recorded 4K24 Direct Log (LogC4 / AWG4) for 112.085 seconds, 160 Mb/s target, about 148 Mb/s measured, 2,690 video samples and zero estimated drops. The two parts joined in 17.30 seconds from journal entry to completion. The joiner checked the payload digests, counts and ending timestamps for video and 5,254 AAC samples. MediaStore reported 2,079,555,276 bytes and is_pending=0. No matched baseline was collected for join speed.
+
+15 Rust core tests, 4 standalone UI tests, 9 Python tests, Java profile checks, 5 framing cases and strict core Clippy passed. The phone had no network. Offline update deferral was logged. GitHub latest-release metadata was checked on the laptop. The on-device update download, install prompt and subsequent OS installation were not exercised. Other phones, all crops and all preference combinations remain untested.
+
 # TurtleCam 0.1.4 live controls
 
 On the Snapdragon SM8475, the signed v0.1.3 baseline saved 307 frames at 1080p24 and 303 at 4K24, with zero estimated drops. The live-controls candidate saved 303 and 302 frames in the matching short runs. Shared P010 input was used throughout. Upload time was 2.89 → 2.79 ms/frame at 1080p and 2.76 → 2.71 ms/frame at 4K. Input, map and copy counters were zero. Single runs do not establish a performance improvement.

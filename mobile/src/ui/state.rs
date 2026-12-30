@@ -1,6 +1,7 @@
 use super::settings::name;
 #[derive(Clone)]
 pub struct Snapshot {
+    pub output_preview: bool,
     pub convert25: bool,
     pub countdown: i32,
     pub thumbnail: Option<std::path::PathBuf>,
@@ -70,6 +71,7 @@ impl Snapshot {
         let focus = next();
         let measured = next();
         let mut s = Self {
+            output_preview: false,
             convert25: false,
             countdown: 0,
             thumbnail: None,
@@ -113,6 +115,7 @@ impl Snapshot {
                 continue;
             };
             match key {
+                -14 => s.output_preview = val == 1,
                 -12 => s.recommended = val == 1,
                 -11 => s.countdown = val,
                 -10 => s.mute_drop_warning = val == 1,
