@@ -714,6 +714,12 @@ public final class Capture extends NativeActivity {
             try{updateLiveRequest();}catch(Exception ignored){Log.w("TurtleCam","Restore request",ignored);}
         }
         updateMenu();
+        if(key==72 && old!=controls.mode() && (old==Profile.LOG || controls.mode()==Profile.LOG)){
+            idleUnsupported=false;
+            configure(false,false);
+        }else if(idleRenderer!=null && (key==43 || key==46 || key==47 || key==71 || key==73 || key==76 || key>=55 && key<=60)){
+            closeIdleRenderer();
+        }
     }
     void importRemoteLut(byte[] bytes)throws IOException{
         int phase=status&255;
@@ -1118,6 +1124,15 @@ public final class Capture extends NativeActivity {
             Long exposure=result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
             meteredDistance=result.get(CaptureResult.LENS_FOCUS_DISTANCE);
             measureFrame(result);
+            if(idleReader!=null){
+                TotalCaptureResult meta=physicalLens==null?result:result.getPhysicalCameraTotalResults().getOrDefault(physicalLens,result);
+                Long timestamp=meta.get(CaptureResult.SENSOR_TIMESTAMP);
+                if(timestamp!=null){
+                    idleResults.put(timestamp,meta);
+                    while(idleResults.size()>6)idleResults.pollFirstEntry();
+                    renderIdle();
+                }
+            }
             focusResult(result);
             iso=gain==null?0:gain;
             shutterUs=exposure==null?0:(int)(exposure/1000);
@@ -1313,6 +1328,8 @@ public final class Capture extends NativeActivity {
             });break;
             case 14:queue.post(()->{
                 preview.clean=!preview.clean;
+                controls.values.put(29,0);
+                updateMenu();
                 controls.prefs.edit().putBoolean("outputPreview",preview.clean).apply();
                 preview.requestRender();
             });break;
@@ -1614,6 +1631,7 @@ public final class Capture extends NativeActivity {
             input.setDefaultBufferSize(viewSize.getWidth(),viewSize.getHeight());
             videoHeight=selected.getHeight();
             controls.init(info,size,map.getOutputSizes(android.media.MediaCodec.class),granted(Manifest.permission.RECORD_AUDIO));
+            controls.values.put(29,0);
             zoomRatio=zoomTarget=1;
             if(controls.choices.containsKey(22)){
                 List<Integer> ratios=new ArrayList<>();
@@ -1884,17 +1902,99 @@ public final class Capture extends NativeActivity {
         }
     };
     private int configurationId;
+    private ImageReader idleReader;
+    private RawEncoder idleRenderer;
+    private Image idleImage;
+    private final TreeMap<Long,TotalCaptureResult> idleResults=new TreeMap<>();
+    private long nextIdleFrame;
+    private boolean idleUnsupported;
+
+    private void closeIdleRenderer(){
+        if(idleRenderer!=null){
+            idleRenderer.close();
+            idleRenderer=null;
+        }
+    }
+    private void closeIdle(){
+        if(idleImage!=null)idleImage.close();
+        idleImage=null;
+        if(idleReader!=null)idleReader.close();
+        idleReader=null;
+        idleResults.clear();
+        closeIdleRenderer();
+        nextIdleFrame=0;
+    }
+    private void openIdleRenderer()throws Exception{
+        int output=controls.output();
+        boolean rec709=output==5 || (output!=3 && output!=4 && controls.get(46)==1);
+        boolean bake=controls.get(56)==1;
+        Lut lut=controls.get(43)>=6?preview.displayLut:preview.custom;
+        int baked=bake && lut!=null?new int[]{3,1,2,4}[controls.get(57)]:-1;
+        RawEncoder gpu=new RawEncoder();
+        idleRenderer=gpu;
+        gpu.directHeight=controls.get(71);
+        gpu.gamut=output==3 || output==4?0:controls.get(46);
+        gpu.sharpness=controls.get(60);
+        gpu.recover=controls.get(59)==1;
+        gpu.denoise=controls.get(76);
+        gpu.stops=controls.get(58);
+        gpu.start(null,characteristics,rawSize.getWidth(),rawSize.getHeight(),controls.get(11),
+            0,output-2,0,rec709,controls.get(47),0,0,baked);
+        if(baked>=0)gpu.bake(lut,controls.get(55)*.01f);
+        gpu.monitor(preview);
+        preview.baked=baked>=0;
+    }
+    private void fallbackIdle(){
+        idleUnsupported=true;
+        warning="RAW preview unavailable · camera feed";
+        configure(false,false);
+    }
+    private void renderIdle(){
+        if(idleImage==null || idleReader==null)return;
+        long ts=idleImage.getTimestamp();
+        TotalCaptureResult meta=idleResults.get(ts);
+        if(meta==null)return;
+        idleResults.headMap(ts,true).clear();
+        Image frame=idleImage;
+        idleImage=null;
+        try{
+            if(ts<nextIdleFrame || !foreground || !preview.visibleForMonitor())return;
+            nextIdleFrame=ts+50000000L;
+            if(idleRenderer==null)openIdleRenderer();
+            idleRenderer.renderPreview(frame,meta);
+        }catch(Exception e){
+            Log.w("TurtleCam","Idle RAW preview",e);
+            fallbackIdle();
+        }finally{frame.close();}
+    }
     private void configure(boolean take,boolean saved){
         int id=++configurationId;
         if(!take)clearHold();
         int token=generation;
         try{
             if(session!=null){session.close();session=null;}
+            closeIdle();
             CaptureRequest.Builder request=device.createCaptureRequest(take?CameraDevice.TEMPLATE_RECORD:CameraDevice.TEMPLATE_PREVIEW);
             List<Surface> outputs=new ArrayList<>();
             Surface view=take && offscreen!=null?offscreen.getSurface():surface;
             outputs.add(view);
             request.addTarget(view);
+            if(!take && controls.mode()==Profile.LOG && !idleUnsupported){
+                ImageReader source=ImageReader.newInstance(rawSize.getWidth(),rawSize.getHeight(),ImageFormat.RAW_SENSOR,3);
+                idleReader=source;
+                source.setOnImageAvailableListener(r->{
+                    if(r!=idleReader)return;
+                    Image frame=r.acquireLatestImage();
+                    if(frame==null)return;
+                    if(idleImage!=null)idleImage.close();
+                    idleImage=frame;
+                    renderIdle();
+                },queue);
+                outputs.add(source.getSurface());
+                request.addTarget(source.getSurface());
+                if(Controls.has(characteristics.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES),1))
+                    request.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,1);
+            }
             if(take){
                 Surface encoder=recorder.getSurface();
                 outputs.add(encoder);
@@ -1929,6 +2029,7 @@ public final class Capture extends NativeActivity {
                 public void onConfigureFailed(CameraCaptureSession s){
                     s.close();
                     if(id!=configurationId)return;
+                    if(generation==token && idleReader!=null){fallbackIdle();return;}
                     if(generation==token && physicalLens!=null && !take){rejectLens(getDisplay().getRotation()*90);return;}
                     if(generation==token)fail(new IllegalStateException("Stream configuration failed"));
                 }
@@ -2181,6 +2282,7 @@ public final class Capture extends NativeActivity {
         }
         if(continuous && !readyToRecord(remoteRaw?0:encode?videoBytesPerSecond():frameBytes*requestedRate))return;
         if(!lockForTake(true))return;
+        closeIdleRenderer();
         videoCounters=false;
         preview.resetMonitor();
         beginStats();
@@ -2296,6 +2398,7 @@ public final class Capture extends NativeActivity {
             if(continuous && controls.get(52)==1)armBackground();
             rawStart=rawProgress=SystemClock.elapsedRealtime();
             session.close();session=null;
+            closeIdle();
             if(continuous && !encode)writer=new RawWriter(rawFd,remoteSink,sourceBytes,frameBytes);
             if(writer!=null)writer.cropHeight=cropHeight;
             ImageReader source=ImageReader.newInstance(rawSize.getWidth(),rawSize.getHeight(),packed?ImageFormat.RAW10:ImageFormat.RAW_SENSOR,encode?6:writer==null?4:writer.capacity+3);
@@ -2694,6 +2797,8 @@ public final class Capture extends NativeActivity {
         disarmBackground();
     }
     private void closeCamera(){
+        closeIdle();
+        idleUnsupported=false;
         recordDeadline=0;
         queue.removeCallbacks(countdownStart);
         intervalTarget=null;

@@ -322,31 +322,36 @@ final class RawEncoder implements AutoCloseable {
         require(cfa>=0 && cfa<=3 && w%4==0 && h%4==0,"Unsupported Bayer layout");
         white=c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
         c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN).copyTo(black,0);
-        MediaFormat f=MediaFormat.createVideoFormat("video/hevc",outputWidth(directHeight,w),outputHeight(directHeight,h));
-        f.setInteger(MediaFormat.KEY_PROFILE,MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
-        f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010);
-        f.setInteger(MediaFormat.KEY_COLOR_STANDARD,(bakedSpace<0?rec709:bakedSpace==3)?MediaFormat.COLOR_STANDARD_BT709:MediaFormat.COLOR_STANDARD_BT2020);
-        f.setInteger(MediaFormat.KEY_COLOR_RANGE,tag>0 && tag<4?MediaFormat.COLOR_RANGE_LIMITED:MediaFormat.COLOR_RANGE_FULL);
-        f.setInteger(MediaFormat.KEY_COLOR_TRANSFER,tag==1?MediaFormat.COLOR_TRANSFER_HLG:tag==2?MediaFormat.COLOR_TRANSFER_ST2084:tag==4?MediaFormat.COLOR_TRANSFER_LINEAR:MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
-        f.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
-        f.setInteger(MediaFormat.KEY_PRIORITY,0);
-        f.setFloat(MediaFormat.KEY_OPERATING_RATE,(float)fps);
-        if(bitrateMode!=0)f.setInteger(MediaFormat.KEY_BIT_RATE,mbps*1000000);
-        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,keyFrames==0?1f:keyFrames/(float)fps);
-        String name=outputCodec(outputWidth(directHeight,w),outputHeight(directHeight,h),fps,bitrateMode==0?0:mbps);
-        require(name!=null,"No Main10 P010 encoder");
-        codec=MediaCodec.createByCodecName(name);
-        MediaCodecInfo.EncoderCapabilities rateControl=codec.getCodecInfo().getCapabilitiesForType("video/hevc").getEncoderCapabilities();
-        require(rateControl.isBitrateModeSupported(bitrateMode),"Requested bitrate mode unavailable");
-        f.setInteger(MediaFormat.KEY_BITRATE_MODE,bitrateMode);
-        if(bitrateMode==MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ){
-            android.util.Range<Integer> range=rateControl.getQualityRange();
-            f.setInteger(MediaFormat.KEY_QUALITY,range.getLower()+(range.getUpper()-range.getLower())*quality/2);
-        }
+        boolean previewOnly=fd==null;
+        String name="Preview";
+        MediaFormat f=null;
+        if(!previewOnly){
+            f=MediaFormat.createVideoFormat("video/hevc",outputWidth(directHeight,w),outputHeight(directHeight,h));
+            f.setInteger(MediaFormat.KEY_PROFILE,MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+            f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010);
+            f.setInteger(MediaFormat.KEY_COLOR_STANDARD,(bakedSpace<0?rec709:bakedSpace==3)?MediaFormat.COLOR_STANDARD_BT709:MediaFormat.COLOR_STANDARD_BT2020);
+            f.setInteger(MediaFormat.KEY_COLOR_RANGE,tag>0 && tag<4?MediaFormat.COLOR_RANGE_LIMITED:MediaFormat.COLOR_RANGE_FULL);
+            f.setInteger(MediaFormat.KEY_COLOR_TRANSFER,tag==1?MediaFormat.COLOR_TRANSFER_HLG:tag==2?MediaFormat.COLOR_TRANSFER_ST2084:tag==4?MediaFormat.COLOR_TRANSFER_LINEAR:MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+            f.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
+            f.setInteger(MediaFormat.KEY_PRIORITY,0);
+            f.setFloat(MediaFormat.KEY_OPERATING_RATE,(float)fps);
+            if(bitrateMode!=0)f.setInteger(MediaFormat.KEY_BIT_RATE,mbps*1000000);
+            f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,keyFrames==0?1f:keyFrames/(float)fps);
+            name=outputCodec(outputWidth(directHeight,w),outputHeight(directHeight,h),fps,bitrateMode==0?0:mbps);
+            require(name!=null,"No Main10 P010 encoder");
+            codec=MediaCodec.createByCodecName(name);
+            MediaCodecInfo.EncoderCapabilities rateControl=codec.getCodecInfo().getCapabilitiesForType("video/hevc").getEncoderCapabilities();
+            require(rateControl.isBitrateModeSupported(bitrateMode),"Requested bitrate mode unavailable");
+            f.setInteger(MediaFormat.KEY_BITRATE_MODE,bitrateMode);
+            if(bitrateMode==MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ){
+                android.util.Range<Integer> range=rateControl.getQualityRange();
+                f.setInteger(MediaFormat.KEY_QUALITY,range.getLower()+(range.getUpper()-range.getLower())*quality/2);
+            }
 
-        mux=new MediaMuxer(fd,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-        angle=rotation;
-        mux.setOrientationHint(rotation);
+            mux=new MediaMuxer(fd,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            angle=rotation;
+            mux.setOrientationHint(rotation);
+        }
         display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
         int[] tmp=new int[2];
         require(eglInitialize(display,tmp,0,tmp,1),"EGL init");
@@ -362,7 +367,7 @@ final class RawEncoder implements AutoCloseable {
         boolean gpuInput=extensions!=null && extensions.contains("GL_EXT_YUV_target")
             && eglQueryString(display,EGL_EXTENSIONS).contains("EGL_ANDROID_native_fence_sync");
         if(!gpuInput)Log.i("TurtleCam","Using portable P010 path on "+glGetString(GL_RENDERER));
-        if(gpuInput && allowShared && !Boolean.FALSE.equals(verified.get(pathKey))){
+        if(!previewOnly && gpuInput && allowShared && !Boolean.FALSE.equals(verified.get(pathKey))){
             try{
                 for(;;){
                     codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
@@ -387,7 +392,7 @@ final class RawEncoder implements AutoCloseable {
                 while(glGetError()!=GL_NO_ERROR){}
             }
         }
-        if(shared==null){
+        if(!previewOnly && shared==null){
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010);
             codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
             codec.start();
@@ -416,9 +421,9 @@ final class RawEncoder implements AutoCloseable {
         glUseProgram(program);
         glUniform1i(loc("mosaic"),0);glUniform1i(loc("bakedLut"),1);glUniform1i(loc("bake"),0);
         require(directHeight==0 || (w>=width && h>=height && (w-width)%4==0 && (h-height)%4==0),"Unsupported sensor crop");
-        MediaFormat format=codec.getInputFormat();
+        MediaFormat format=previewOnly?null:codec.getInputFormat();
         Log.i("TurtleCam","Input "+format);
-        if(shared==null){
+        if(!previewOnly && shared==null){
         require(format.getInteger(MediaFormat.KEY_COLOR_FORMAT)==MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010,"P010 unsupported");
         stride=Math.max(width,format.getInteger(MediaFormat.KEY_STRIDE,width*2)/2);
         rows=Math.max(height,format.getInteger(MediaFormat.KEY_SLICE_HEIGHT,height));
@@ -433,10 +438,10 @@ final class RawEncoder implements AutoCloseable {
         glBindBuffer(GL_SHADER_STORAGE_BUFFER,monitorBuffer);
         glBufferData(GL_SHADER_STORAGE_BUFFER,(width/4)*(height/4)*4,null,GL_STREAM_READ);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,monitorBuffer);
-        spareOutput=shared==null?allocateOutput(bytes):outputBuffer;
+        spareOutput=!previewOnly && shared==null?allocateOutput(bytes):outputBuffer;
         // A third output lets the copy-only path overlap the large 4K CPU transfer
         // with the next dispatch. One mapped buffer and one transfer at a time.
-        if(shared==null && width>=3840){
+        if(!previewOnly && shared==null && width>=3840){
             require(glGetError()==GL_NO_ERROR,"GPU output allocation failed");
             transferBuffer=allocateOutput(bytes);
             if(glGetError()==GL_NO_ERROR && transferBuffer!=0)
@@ -464,7 +469,7 @@ final class RawEncoder implements AutoCloseable {
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         glPixelStorei(GL_UNPACK_ALIGNMENT,2);
-        Log.i("TurtleCam","RAW encoder "+codec.getName()+" transfer="+curve+" white="+white+" CFA="+cfa);
+        Log.i("TurtleCam","RAW encoder "+name+" transfer="+curve+" white="+white+" CFA="+cfa);
     }
     void bake(Lut lut,float amount){
         int[] id=new int[1];glGenTextures(1,id,0);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_3D,id[0]);
@@ -597,6 +602,10 @@ final class RawEncoder implements AutoCloseable {
     }
     private int skipRows;
     private long uploadNs,queueNs,mapNs,copyNs;
+    void renderPreview(Image image,TotalCaptureResult meta)throws Exception{
+        require(codec==null,"Preview context required");
+        process(image,meta,image.getTimestamp());
+    }
     private void process(Image image,TotalCaptureResult meta,long sensorNs)throws Exception{
         updateShading(meta);
         float[] levels=meta.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
@@ -625,6 +634,12 @@ final class RawEncoder implements AutoCloseable {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,spareMonitor);
         glDispatchCompute((width+15)/16,(height+15)/16,1);
         glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT|GL_SHADER_STORAGE_BARRIER_BIT);
+        if(codec==null){
+            require(glGetError()==GL_NO_ERROR,"Preview dispatch failed");
+            monitorBuffer=spareMonitor;
+            updateMonitor();
+            return;
+        }
         if(shared!=null){
             if(first<0)first=sensorNs;
             last=sensorNs;
