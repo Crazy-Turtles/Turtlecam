@@ -36,6 +36,9 @@ def pack_tag(kind,values):
         data=bytearray()
         for value in values:
             f=rational(value)
+            lower,upper=(-(1<<31),(1<<31)-1) if kind==10 else (0,(1<<32)-1)
+            if not lower<=f.numerator<=upper or f.denominator>upper:
+                raise ValueError(f"DNG rational {f} cannot fit TIFF field type {kind}")
             data.extend(struct.pack("<ii" if kind==10 else "<II",f.numerator,f.denominator))
         return bytes(data),len(values)
     raise ValueError(f"Unknown TIFF representation {kind}")

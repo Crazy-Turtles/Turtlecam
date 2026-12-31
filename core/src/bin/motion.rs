@@ -9,23 +9,36 @@ type Axis = [f64; 3];
 type Sample = (i64, Axis);
 fn read(path: &str) -> Result<Vec<Sample>, Box<dyn std::error::Error>> {
     let mut samples = Vec::new();
-    for line in BufReader::new(File::open(path)?).lines().skip(1) {
+    for (index, line) in BufReader::new(File::open(path)?)
+        .lines()
+        .enumerate()
+        .skip(1)
+    {
+        let row = index + 1;
         let line = line?;
         let mut parts = line.split(',');
-        let time: i64 = parts.next().ok_or("timestamp")?.parse()?;
+        let time: i64 = parts
+            .next()
+            .unwrap_or_default()
+            .parse()
+            .map_err(|_| format!("motion row {row}: invalid timestamp"))?;
         if parts.next() != Some("4") {
             continue;
         }
         let mut gyro = [0.0_f64; 3];
-        for x in &mut gyro {
-            *x = parts.next().ok_or("gyro")?.parse()?;
+        for (axis, x) in gyro.iter_mut().enumerate() {
+            *x = parts
+                .next()
+                .unwrap_or_default()
+                .parse()
+                .map_err(|_| format!("motion row {row}: invalid gyro axis {axis}"))?;
             if !x.is_finite() {
-                return Err("invalid rate".into());
+                return Err(format!("motion row {row}: nonfinite gyro axis {axis}").into());
             }
         }
         if let Some(&(last, _)) = samples.last() {
-            if time <= last || time - last > 100_000_000 {
-                return Err("gyro clock gap".into());
+            if time <= last || time.abs_diff(last) > 100_000_000 {
+                return Err(format!("motion row {row}: gyro clock gap").into());
             }
         }
         samples.push((time, gyro));

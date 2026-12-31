@@ -13,6 +13,15 @@ def frame(ts):
     return data+struct.pack("<I",zlib.crc32(data))
 
 class TransportTest(unittest.TestCase):
+    def test_minimum_tile_size(self):
+        for payload in (b"", bytes(2), bytes(3)):
+            data=struct.pack("<4sIIQI",b"TRB1",4,2,123,len(payload))+payload
+            data+=struct.pack("<I",zlib.crc32(data))
+            if len(payload)<3:
+                with self.assertRaises(ValueError):frame_info(data)
+            else:
+                self.assertEqual(frame_info(data),(4,2,123))
+
     def test_crc_and_timestamp(self):
         data=frame(123)
         self.assertEqual(frame_info(data),(4,2,123))

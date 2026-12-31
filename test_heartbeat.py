@@ -12,6 +12,11 @@ class WatchTests(unittest.TestCase):
         self.h.update(message, self.t+seconds)
         return self.h.status()
 
+    def test_oversized_deadline_does_not_kill_or_refresh_watchdog(self):
+        self.feed(0,"4 active 1 6000")
+        self.assertTrue(self.feed(5,"4 active 2 "+"9"*5000)["alert"])
+        self.assertFalse(self.feed(6,"4 active 3 6000")["alert"])
+
     def test_disconnect_needs_observed_take(self):
         self.assertFalse(self.feed(0, "")["alert"])
         self.feed(1, "22 active 23 6000")

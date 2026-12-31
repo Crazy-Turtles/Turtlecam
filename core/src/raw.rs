@@ -5,7 +5,7 @@ fn invalid() -> io::Error {
     ErrorKind::InvalidData.into()
 }
 fn layout(w: u32, h: u32) -> io::Result<(usize, usize)> {
-    let row = w as usize * 2;
+    let row = (w as usize).checked_mul(2).ok_or_else(invalid)?;
     let n = row.checked_mul(h as usize).ok_or_else(invalid)?;
     if n == 0 || n > MAX {
         return Err(invalid());
@@ -405,6 +405,15 @@ pub fn meter_bayer(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn invalid_geometry_is_rejected_before_writing() {
+        for (w, h) in [(4, 0), (0, 2), (u32::MAX, 2), (5, 2), (4, 3)] {
+            let mut out = Vec::new();
+            assert!(super::write_frame(&mut out, w, h, 5, 0, &[], true).is_err());
+            assert!(out.is_empty());
+        }
+    }
+
     use super::*;
     #[test]
     fn sparse_meter_handles_padding_and_rejects_short_buffers() {

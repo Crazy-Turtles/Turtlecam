@@ -5,6 +5,14 @@ import studio
 
 
 class StudioTest(unittest.TestCase):
+    def test_dng_rational_limits(self):
+        from traw_to_dng import pack_tag
+        for kind,low,high in [(5,0,2**32-1),(10,-2**31,2**31-1)]:
+            self.assertEqual(len(pack_tag(kind,[low,high])[0]),16)
+            for value in (low-1,high+1):
+                with self.assertRaisesRegex(ValueError,"TIFF field"):
+                    pack_tag(kind,[value])
+
     def test_resume(self):
         with tempfile.TemporaryDirectory() as work:
             src=Path(work)/"a.traw"

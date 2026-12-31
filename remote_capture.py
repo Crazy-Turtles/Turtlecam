@@ -85,7 +85,9 @@ def frame_info(data):
         if len(data)!=expected+24:raise ValueError("RAW10 length")
     else:
         size=struct.unpack_from("<I",data,20)[0]
-        if size>=expected or len(data)!=size+28:raise ValueError("TRB1 length")
+        # A tile carries one width byte and at least one low byte per RAW10 group.
+        minimum=expected//5+(expected+79)//80
+        if size<minimum or size>=expected or len(data)!=size+28:raise ValueError("TRB1 length")
     if zlib.crc32(data[:-4])!=struct.unpack_from("<I",data,len(data)-4)[0]:
         raise ValueError("RAW CRC")
     return w,h,ts
@@ -278,7 +280,7 @@ class Heartbeat:
 
     def update(self,packet,now):
         with self.lock:
-            if not re.fullmatch(r"[0-9]+ (active|saving|idle|end) [0-9]+ [0-9]+",packet):
+            if not re.fullmatch(r"[0-9]{1,20} (active|saving|idle|end) [0-9]{1,20} [0-9]{1,10}",packet):
                 self.message="Phone unavailable"
                 if self.take and now-self.contact>=4:
                     self.trip("Recording heartbeat lost. Check the phone or ADB connection.",now)
