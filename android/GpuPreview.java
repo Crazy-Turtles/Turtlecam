@@ -20,7 +20,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
     private int program,texture,transform,mode,flip,step;
     private volatile boolean valid;
     private boolean logged;
-    volatile boolean fromRaw,baked,gradeOutput;
+    volatile boolean fromRaw,baked,gradeOutput,graded;
     volatile Lut displayLut;
     final AtomicBoolean frameFree=new AtomicBoolean(true);
     private final AtomicBoolean freshRgb=new AtomicBoolean();
@@ -563,7 +563,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         bindMonitor(program);
         Lut current=look>=6?displayLut:custom;
         boolean conversion=look>=6 && useProcessed && !baked;
-        boolean useGrade=current!=null && ((!output && look==2) || (conversion && gradeOutput));
+        boolean useGrade=current!=null && ((!output && look==2) || (conversion && gradeOutput && graded));
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D,atlas);
         if(current!=null && current!=uploaded){

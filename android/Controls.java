@@ -67,7 +67,7 @@ final class Controls {
         for(MediaCodecInfo codec:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
             if(!codec.isEncoder() || (!codec.isHardwareAccelerated() && (h>1080 || mime.equals("video/hevc"))) || !Arrays.asList(codec.getSupportedTypes()).contains(mime))continue;
             MediaCodecInfo.VideoCapabilities video=codec.getCapabilitiesForType(mime).getVideoCapabilities();
-            if(video.areSizeAndRateSupported(w,h,fps) && video.getBitrateRange().contains(rate*1000000))return true;
+            if(video.areSizeAndRateSupported(w,h,fps) && (rate==0 || video.getBitrateRange().contains(rate*1000000)))return true;
         }
         return false;
     }

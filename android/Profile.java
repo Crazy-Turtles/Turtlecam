@@ -35,6 +35,18 @@ final class Profile {
     static int noise(int height,int fps){
         return (height==1080 || height==720) && fps<=30?50:0;
     }
+    static boolean criticalBattery(int percent,boolean charging){
+        return !charging && percent>=0 && percent<=3;
+    }
+    static boolean throttlePreview(boolean active,int thermal,float forecast){
+        if(thermal>=2 || forecast>=.85f)return true;
+        return active && (thermal>0 || forecast>.65f);
+    }
+    static int lowerNativeRate(Iterable<Integer> rates,int current,boolean converted25){
+        int best=0;
+        for(int rate:rates)if(rate>best && rate<current && !(converted25 && rate==25))best=rate;
+        return best;
+    }
     static int risk(float heat,boolean moderate,long bytes,long bytesPerSecond){
         return (moderate || heat>=.85f?1:0) | (bytesPerSecond>0 && bytes<15*bytesPerSecond?2:0);
     }

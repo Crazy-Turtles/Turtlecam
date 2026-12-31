@@ -74,8 +74,8 @@ impl Deck {
                     }))
                     .child(div().flex().items_center().gap_1().child(timer).child(msg))
                     .child(format!(
-                        "~{} min free{}{}",
-                        s.minutes,
+                        "{}{}{}",
+                        if s.minutes < 0 { "Laptop space unknown".to_string() } else { format!("~{} min free",s.minutes) },
                         if (0..=100).contains(&s.battery) { format!(" · {}% battery", s.battery) } else { String::new() },
                         s.heat.map(|heat| format!(" · Heat {heat}%")).unwrap_or_default(),
                     )),

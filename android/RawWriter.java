@@ -29,6 +29,24 @@ final class RawWriter {
     int savedFrames(){return completed.get();}
     private int peak;
     int queuePeak(){return peak;}
+    private android.content.SharedPreferences journal;
+    private String progressKey;
+    private long nextCheckpoint;
+    void journal(android.content.SharedPreferences prefs,android.net.Uri uri){
+        journal=prefs;progressKey="rawProgress."+uri.getLastPathSegment();
+        journal.edit().putString(progressKey,"0,0,0").apply();
+    }
+    // Serialized on the disk worker, after successful whole-frame writes only.
+    private void committed(long timestamp){
+        committedTimestamp=timestamp;
+        int frames=completed.incrementAndGet();
+        if(journal==null || timestamp<nextCheckpoint)return;
+        nextCheckpoint=timestamp+1000000000L;
+        try{
+            long end=android.system.Os.lseek(file.getFileDescriptor(),0,android.system.OsConstants.SEEK_CUR);
+            journal.edit().putString(progressKey,frames+","+timestamp+","+end).apply();
+        }catch(android.system.ErrnoException e){Log.w("TurtleCam","RAW checkpoint unavailable",e);journal=null;}
+    }
     private volatile long committedTimestamp;
     long committedTimestamp(){return committedTimestamp;}
     final int capacity;
@@ -50,7 +68,7 @@ final class RawWriter {
                     if(p.getPixelStride()!=(packed?0:2) ||
                         !Capture.appendRaw(fd,cropped(owned),owned.getWidth(),cropHeight,
                             p.getRowStride(),owned.getTimestamp(),packed,half,compress))failed=true;
-                    else{committedTimestamp=owned.getTimestamp();completed.incrementAndGet();}
+                    else{committed(owned.getTimestamp());}
                 }catch(RuntimeException e){failed=true;Log.e("TurtleCam","RAW write",e);}
             });
             peak=Math.max(peak,io.getQueue().size());
@@ -82,13 +100,13 @@ final class RawWriter {
                 if(failed)return;
                 if(length<=0){failed=true;return;}
                 target.position(0);target.limit(length);
-                if(remote!=null){remote.append(target);committedTimestamp=timestamp;completed.incrementAndGet();return;}
+                if(remote!=null){remote.append(target);committed(timestamp);return;}
                 long start=android.system.Os.lseek(file.getFileDescriptor(),0,android.system.OsConstants.SEEK_CUR);
                 try{
                     while(target.hasRemaining()){
                         if(android.system.Os.write(file.getFileDescriptor(),target)<=0)throw new java.io.IOException("Short RAW write");
                     }
-                    committedTimestamp=timestamp;completed.incrementAndGet();
+                    committed(timestamp);
                 }catch(Exception e){
                     android.system.Os.ftruncate(file.getFileDescriptor(),start);
                     throw e;

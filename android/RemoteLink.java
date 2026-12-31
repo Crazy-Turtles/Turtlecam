@@ -10,6 +10,10 @@ import android.util.Log;
 /** Private transport endpoints. ADB forward/reverse carries traffic over the paired connection. */
 final class RemoteLink implements AutoCloseable {
     private final Capture capture;
+    private volatile long available=-1,reportedAt;
+    long usableBytes(){
+        return android.os.SystemClock.elapsedRealtime()-reportedAt<7000?available:-1;
+    }
     private final String token;
     private ServerSocket listener;
     RemoteLink(Capture capture,String token){this.capture=capture;this.token=token;}
@@ -51,6 +55,11 @@ final class RemoteLink implements AutoCloseable {
                             break;
                         case "UI_CHECK":
                             out.println(capture.checkPanel(Integer.parseInt(args[1]))?"OK":"DENIED");break;
+                        case "SPACE":
+                            long bytes=Long.parseLong(args[1]);
+                            if(bytes<0){out.println("INVALID");break;}
+                            available=bytes;reportedAt=android.os.SystemClock.elapsedRealtime();
+                            out.println("OK");break;
                         case "WATCH":out.println(capture.heartbeat());break;
                         case "SNAP":out.println(capture.snapshot());break;
                         case "CMD":

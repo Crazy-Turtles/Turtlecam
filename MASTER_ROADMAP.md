@@ -1,5 +1,7 @@
 # TurtleCam master roadmap
 
+0.1.9 [release evidence](STATUS.md) — partial implementation. 98 short cycles on the corrected build. See remaining acceptance criteria below.
+
 0.1.8 evidence — [signed build, autofocus and sustained Direct Log checks](ROADMAP_RUN.md). Device-specific and untested acceptance items remain open.
 
 Baseline [TurtleCam v0.1.7](https://github.com/Crazy-Turtles/Turtlecam/tree/0fcea15282a041fc87d264e46b8a972bdbd7fe37) · Reference [Aether Lens Pro 2c2e4d2](https://github.com/leunami-onyx/aether-lens-pro/tree/2c2e4d2d2d95db74613a81415fa388ce78f356cf)
@@ -35,17 +37,16 @@ For each bug, first try the stated reproduction on the baseline. Record whether 
 
 ## Delivery order
 
-| Milestone | Scope | Depends on |
+[Remaining work by release](REMAINING_WORK.md) groups the open acceptance criteria below. The shipped baseline is v0.1.8. Update the evidence and checkbox under each stable ID here.
+
+| Release | Scope | Exit condition |
 |---|---|---|
-| 0.1.8 | All B01–B24 findings, recording safeguards and monitoring correctness | Establish baseline measurements first |
-| 0.1.9 | Capabilities, high speed, pipeline performance and fallbacks | Recording safety and timing gates |
-| 0.2.0 | Motion, zoom, exposure and focus | Geometry, clock mapping and performance profiles |
-| 0.2.1 | Demosaic, noise, highlights, color science and HDR monitoring | Shared processing pipeline and reference vectors |
-| 0.3.0 | Rendering, desktop tools and fragmented recording | Verified color transforms, recovery and export interoperability |
+| v0.1.9 | B01–B24, R01–R05, P01–P13 | Recording safety, monitoring, performance and supported high-speed modes pass applicable gates |
+| v0.2 | M01–M07, E01–E03, F01–F03, Q01–Q11, D01–D10 | Motion, exposure, focus, image quality, color, post-production and recovery pass applicable gates |
 
-B07–B10 include longer-term upgrades. In 0.1.8 establish fixtures, correct demonstrated faults and expose limitations. Keep the associated quality tasks open through 0.2.1. G01–G10 apply throughout.
+Apply G01–G10 to both releases. For B07–B10 fix demonstrated defects and document limitations in v0.1.9. Complete the higher-quality algorithms and display paths in v0.2. Use Q06 reference vectors early for P04. Future research is outside this plan.
 
-## 0.1.8 — Bug register
+## 0.1.9 — Bug register
 
 Paths below are relative to `android/` unless qualified. Search for method names as line numbers change. Priorities reflect recording risk and the audit's ordering.
 
@@ -69,7 +70,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### B04 — High · Autofocus can scan forever
 
-- [ ] 🟨 In progress · Trigger deadline and recovery. AF timeout setting added. Device timeout test pending.
+- [ ] 🟨 In progress · v0.1.8 returned to continuous AF after tap and unlock on SM8475. Force timeout and test near/far reacquisition.
 - **Implementation** — Give every trigger a generation, session ID and configurable deadline. Cancel obsolete scans. On timeout retain the last valid diopter reading when supported, report failure and permit immediate retry.
 - **Acceptance** — Inject missing AF states, endless scanning, a late success from tap A after tap B, and session loss. Verify one terminal state per tap and successful retry in Video, RAW and Log.
 
@@ -129,7 +130,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### B14 — High · RAW writer shutdown can wait forever
 
-- [ ] 🟨 In progress · Ten-second writer drain with deferred resource ownership. Persistent journal pending.
+- [ ] 🟨 In progress · Ten-second writer drain with deferred resource ownership. Periodic local frame, timestamp and offset checkpoints added. Crash recovery validation pending.
 - **Implementation** — Give RawWriter.finish a bounded drain deadline with committed frame count, timestamp and byte offset. Journal progress, cancel stalled I/O safely and retain recoverable data. Coordinate descriptor ownership before closing.
 - **Acceptance** — Block disk and laptop acknowledgments, then stop. Require bounded UI recovery, no writes through recycled descriptors and a readable committed prefix after relaunch.
 
@@ -159,7 +160,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### B19 — Medium · RAW16 step down missing
 
-- [ ] 🟨 In progress · RAW16 full to half. Native fps fallback pending.
+- [ ] 🟨 In progress · RAW16 full to half. Native fps fallback added. Verify on device.
 - **Implementation** — Build RAW16 candidates from supported binning and lower native frame rates. Preserve bit depth, CFA and metadata. Explain when output binning only reduces storage load.
 - **Acceptance** — Induce separate sensor and disk bottlenecks. Check next-take format, smaller data rate, valid DNG export and unchanged current file.
 
@@ -171,7 +172,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### B21 — Medium · RAW estimates ignore crop geometry
 
-- [ ] 🟨 In progress · Crop-aware estimates. Remote capacity pending.
+- [ ] 🟨 In progress · Crop-aware estimates. Paired laptop space reporting added. Test disconnects and reserve.
 - **Implementation** — Use a shared layout calculation for sensor window, aligned crop, binning, stride, packing, headers, sample rate and compression bounds. Separate phone and remote free space.
 - **Acceptance** — Cross-check every supported full, half, quarter, 16:9, 2.39 and UHD combination against actual file growth. Verify reserve and minutes after changing settings.
 
@@ -193,7 +194,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 - **Implementation** — Inspect track formats, first sync sample, duration, timestamp order and decodability before normal publication. Keep damaged originals and identify recoverable parts. Journal recovery and retry idempotently.
 - **Acceptance** — Kill during start, mid-segment, rollover, join and final publication. Relaunch twice. Verify each completed segment survives, damaged files are labeled and no duplicate successful take appears.
 
-## 0.1.8 — Recording safeguards and monitoring
+## 0.1.9 — Recording safeguards and monitoring
 
 ### R01 — Power and reserve policy · B06, B20–B23
 
@@ -215,7 +216,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### R04 — View choices · B02–B03, B10–B13
 
-- [ ] 🟨 In progress · See B02 and B11. Separate graded view pending.
+- [ ] 🟨 In progress · See B02 and B11. Grade cycle implemented for matching Log conversion LUTs. Visual comparison pending.
 - **Implementation** — Keep Monitor and Output as the main switch. Add monitoring LUT bypass within Output for graded inspection. Share framing with focus mapping. Keep magnification temporary, show zoom and explain a sensor-aspect fallback.
 - **Acceptance** — Compare visible landmarks in idle, recording, a decoded frame and remote preview. Switch views during a take. Test normal colors, transformed output and graded output on both cameras.
 
@@ -259,7 +260,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### P06 — Adaptive preview and recording priority · P02–P03
 
-- [ ] 🟨 In progress · Preview priority now offers adaptive, full, 15 and 5 fps. Thermal hysteresis pending.
+- [ ] 🟨 In progress · Preview priority now offers adaptive, full, 15 and 5 fps. Thermal hysteresis implemented. Sustained comparison pending.
 - **Implementation** — Expose recording priority and adaptive preview. Use GPU time, queue pressure and thermal trend to move from full preview to reduced resolution, 15 fps, 5–10 fps and minimal monitoring. Publish measured preview FPS and use hysteresis on recovery.
 - **Acceptance** — Simulate each tier. Ensure recovery avoids oscillation, latency stays bounded and recorded resolution, cadence and color never change mid-file.
 
@@ -305,7 +306,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 - **Implementation** — Profile existing bit packing against same-color predictor tiles on multiple workers. Preserve ordered writes, bounded memory, legacy files and uncompressed fallback. Evaluate Rust DNG packing against both current exporters.
 - **Acceptance** — Round-trip RAW10 and RAW16 dark, bright, noisy and motion sequences bit-for-bit. Record compression ratio, MB/s, peak RAM and drops. Keep new formats versioned with readable desktop and phone decoders.
 
-## 0.2.0 — Computational cinematography
+## 0.2 — Computational cinematography
 
 ### M01 — Motion clocks and calibration · P12
 
@@ -385,7 +386,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 - **Implementation** — Calibrate field of view across focus distances per lens. Interpolate correction with zoom and EIS margins. Show resulting crop and disable where calibration is unavailable.
 - **Acceptance** — Track fixed corner landmarks through a near-to-infinity pull. Measure residual framing change, margin and resolution cost with compensation on/off.
 
-## 0.2.1 — Image quality and color
+## 0.2 — Image quality and color
 
 ### Q01 — Bayer development quality · B07
 
@@ -453,7 +454,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 - **Implementation** — Manage named, persistent LUTs with strength, preview, replace, remove, bypass and explicit input/output gamut, curve and domain. Support 1D, shaper + 3D, custom domains, 65-point cubes, PNG strips, Hald and .3dl. Use high-precision interpolation. Supply generated S-Log3, LogC3 and HLG to Rec.709 conversions.
 - **Acceptance** — Test identity, channel swap, nonlinear and non-unit domains, malformed files, cold launch, same-name replacement and monitor-only versus baked output. Compare CPU/GPU interpolation and verify baked output naming and tags.
 
-## 0.3.0 — Post-production, desktop and recovery
+## 0.2 — Post-production, desktop and recovery
 
 ### D01 — Clip library and playback · B24
 
@@ -519,7 +520,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### G01 — Host and build checks
 
-- [ ] 🟨 In progress · Host suite and both APK builds passed. See ROADMAP_RUN.md. No public version bump.
+- [ ] 🟨 In progress · Host suite and both APK builds passed. See ROADMAP_RUN.md. v0.1.8 published. Repeat for each candidate.
 - **Implementation** — Run locked core tests, strict Clippy, standalone UI tests, Java ProfileTest and FramingTest, Python discovery, remote control checks, debug build and signed ARM64 release. Verify signing identity, increasing version code and package ID.
 - **Acceptance** — Record toolchains, commands, test counts and logs. Treat an empty host UI suite as missing evidence. Install over the previous release with settings and media intact.
 

@@ -1,3 +1,17 @@
+# TurtleCam 0.1.9
+
+Signed ARM64 update. Use the matching remote_capture.py for laptop capacity reporting.
+
+- Fixed a camera session race when starting immediately after switching from Direct Log to RAW.
+- Added critical battery protection, adaptive preview thermal hysteresis, RAW write checkpoints, interrupted video sample checks and lower native frame-rate fallback.
+- Added graded inspection for matching Direct Log conversion LUTs, sensor and codec rate filtering and reserve-aware storage estimates.
+
+The corrected APK completed 98 short paired recording cycles on Xiaomi 22081212UG (35 Direct Log, 30 RAW and 33 Video). The app reported zero drops in these cycles. Testing stopped at the user's request. No independent decode or sustained recording qualification on this build. Debug and signed builds, 17 core tests, 4 UI tests, 11 Python tests, Java profile and framing checks, and strict core Clippy passed.
+
+This release covers part of the v0.1.9 roadmap. Cross-device and high-speed qualification, interruption and thermal stress, full RAW recovery, and image-quality comparisons remain open. See [remaining work](https://github.com/Crazy-Turtles/Turtlecam/blob/v0.1.9/REMAINING_WORK.md).
+
+## Earlier results
+
 # TurtleCam 0.1.8
 
 The latest [release-build test report](ROADMAP_RUN.md) covers one SM8475 phone. Acceptance remains open in [MASTER_ROADMAP.md](MASTER_ROADMAP.md).

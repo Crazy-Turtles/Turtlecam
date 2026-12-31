@@ -3,6 +3,15 @@ import java.util.Arrays;
 public final class ProfileTest {
     static void require(boolean valid){if(!valid)throw new AssertionError();}
     public static void main(String[] args){
+        require(Profile.criticalBattery(3,false) && !Profile.criticalBattery(-1,false));
+        require(!Profile.criticalBattery(3,true) && !Profile.criticalBattery(4,false));
+        require(Profile.throttlePreview(false,2,Float.NaN));
+        require(Profile.throttlePreview(false,0,.86f));
+        require(Profile.throttlePreview(true,0,.71f) && !Profile.throttlePreview(false,0,.71f));
+        require(!Profile.throttlePreview(true,0,.6f));
+        require(Profile.lowerNativeRate(Arrays.asList(60,25,24,15),30,true)==24);
+        require(Profile.lowerNativeRate(Arrays.asList(60,25,24,15),30,false)==25);
+        require(Profile.lowerNativeRate(Arrays.asList(30,24),24,false)==0);
         require(Profile.snapAngle(0,359)==0 && Profile.snapAngle(0,59)==0);
         require(Profile.snapAngle(0,60)==90 && Profile.snapAngle(270,330)==0);
         require(Profile.snapAngle(180,240)==270 && Profile.snapAngle(90,150)==180);

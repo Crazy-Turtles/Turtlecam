@@ -27,7 +27,7 @@ pub fn bar(s: &Snapshot, compact: bool, cx: &mut Context<Deck>) -> Div {
                 .when(s.level_on, |el| el.bg(rgba(SELECT))
                     .text_color(rgb(if s.tilt.abs() <= 1 { 0x51ed88 } else { ACCENT }))));
 
-            bar = bar.child(button(10, if s.output_preview { "Monitor" } else { "Output" }, cx, |d| d.send(14))
+            bar = bar.child(button(10, if !s.output_preview { "Output" } else if s.grade_state == 1 { "Grade" } else { "Monitor" }, cx, |d| d.send(14))
                 .when(s.output_preview, |el| el.bg(rgba(SELECT))));
             continue;
         }

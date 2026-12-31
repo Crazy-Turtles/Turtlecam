@@ -411,6 +411,16 @@ def serve(args):
     if not args.resume:adb(args.serial,"shell","am","start","-W","-n","dev.turtle.cam/.Capture")
     SESSION.write_text(json.dumps({"token":token,"serial":args.serial}),encoding="utf-8")
     threading.Thread(target=dashboard.watch.run,args=(token,stop,not args.silent_watch),daemon=True).start()
+    def report_capacity():
+        # A slow disk query must never delay the recording heartbeat.
+        while not stop.is_set():
+            try:
+                available=max(0,shutil.disk_usage(destination).free-receiver.reserve)
+                if request(token,f"SPACE {available}")=="INVALID":return
+            except OSError:
+                pass
+            stop.wait(2)
+    threading.Thread(target=report_capacity,daemon=True).start()
     threading.Thread(target=receiver.serve_forever,daemon=True).start()
     try:
         print(f"Remote dashboard: http://127.0.0.1:{HTTP_PORT}/{token}/",flush=True)

@@ -142,6 +142,7 @@ final class RawEncoder implements AutoCloseable {
     }
     private boolean monitorReady,monitorFp,wantFp;
     private long nextPreviewNs;
+    volatile boolean thermalLimit;
     private int cadence=1;
     private long recoverAfter;
     private void updateMonitor(){
@@ -795,7 +796,7 @@ final class RawEncoder implements AutoCloseable {
         image.close();
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,spareOutput);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,spareMonitor);
-        if(jobs.size()>=2){cadence=3;recoverAfter=sensorNs+2000000000L;}
+        if(thermalLimit || jobs.size()>=2){cadence=3;recoverAfter=sensorNs+2000000000L;}
         else if(sensorNs>recoverAfter)cadence=1;
         boolean renderPreview=codec==null || (monitor!=null && monitor.visibleForMonitor() && sensorNs>=nextPreviewNs);
         if(renderPreview)nextPreviewNs=sensorNs+(priority==1?0:priority==2?64000000L:priority==3?198000000L:60000000L*cadence);

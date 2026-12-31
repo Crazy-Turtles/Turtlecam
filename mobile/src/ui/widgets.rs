@@ -334,8 +334,8 @@ impl Deck {
             if p == Panel::Info {
                 content = content
                     .child(format!(
-                        "{} min free · {:.1} fps",
-                        s.minutes,
+                        "{} · {:.1} fps",
+                        if s.minutes < 0 { "Laptop space unknown".to_string() } else { format!("~{} min free",s.minutes) },
                         s.fps as f32 / 10.
                     ))
                     .child(format!("{} frames · {} dropped", s.frames, s.drops));
