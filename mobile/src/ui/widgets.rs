@@ -231,6 +231,10 @@ fn options(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
         let reason = match (key, val) {
             (71, 1) if ix == 99 => Some("Full sensor exceeds encoder limits"),
             (72, _) if ix == 99 => Some("Sensor path unavailable"),
+            (43, 6..=8) if s.v[72]!=5 => Some("Direct Log only"),
+            (43, 6) if s.v[73]!=0 => Some("Select S-Log3"),
+            (43, 7) if s.v[73]!=1 => Some("Select HLG"),
+            (43, 8) if s.v[73]!=5 => Some("Select LogC3"),
             (43, 2) if !s.custom => Some("Import a LUT first"),
             (45, 2) if s.v[44] != 1 => Some("Requires RAW10"),
             (61, 3) if s.raw.0 != 3840 => Some("Requires 3840 sensor"),
@@ -287,7 +291,7 @@ fn options(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
 fn command(key: usize, v: i32, ix: usize) -> i32 {
     if key <= 2 {
         if v == 0 {
-            100000
+            if key == 1 {100001} else {200000}
         } else {
             key as i32 * 100000 + v
         }
@@ -371,7 +375,7 @@ impl Deck {
                     content = content.child(button(409, if s.focus == 3 { "Unlock focus" } else { "Lock focus" }, cx, |d| d.send(10)));
                 }
                 Panel::Lut => {
-                    content = content.child(action(402, "Import .cube or PNG", 4303, s, cx))
+                    content = content.child(action(402, "Import .cube or PNG", 4303, s, cx)).child(action(407,"LUT library",6307,s,cx)).child(action(408,"Lens color matrix",6308,s,cx))
                 }
                 Panel::General => {
                     if let Some(index) = s.options[50].iter().position(|v| *v == 2) {

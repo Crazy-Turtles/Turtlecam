@@ -230,7 +230,7 @@ impl Render for Deck {
                     match e.phase {
                         TouchPhase::Started => {
                             let s=Snapshot::parse(&d.data);
-                            if matches!(s.v[72],0 | 3) && s.zoom.1 < s.zoom.2 {
+                            if matches!(s.v[72],0 | 3 | 5) && s.zoom.1 < s.zoom.2 {
                                 d.pinch_zoom=Some(s.zoom.0 as f32 / 1000.);
                             }
                         }
@@ -252,7 +252,7 @@ impl Render for Deck {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     if this.panel.take().is_none() {
                         let bounds = window.viewport_size();
-                        if event.click_count == 2 && matches!(Snapshot::parse(&this.data).v[72], 0 | 3) {
+                        if event.click_count == 2 && matches!(Snapshot::parse(&this.data).v[72], 0 | 3 | 5) {
                             super::set_zoom(1., true);
                             cx.notify();
                             return;

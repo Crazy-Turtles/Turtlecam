@@ -1,5 +1,6 @@
 //! TurtleCore recording policy.
 pub mod profile;
+pub mod transfer;
 pub mod raw;
 
 /// Return the next supported preset, wrapping back to the smallest.
@@ -139,4 +140,43 @@ mod tests {
         assert_eq!(e.press(), Some(Command::Retry));
         assert_eq!(e.press(), None);
     }
+}
+
+/// One damped exposure adjustment for an ISP display-luma measurement.
+/// The caller supplies ISO or microseconds and enforces the matching limits.
+pub fn priority_exposure(value:i32, luma:f32, ev:f32, elapsed_ms:i32) -> i32 {
+    if !luma.is_finite() || elapsed_ms <= 0 { return value; }
+    let error = (0.42 / luma.max(0.01)).log2() * 2.0 + ev;
+    if error.abs() < 0.10 {return value;}
+    let limit = (elapsed_ms.min(400) as f32 * 0.002).max(0.01);
+    (value as f32 * (error * 0.32).clamp(-limit, limit).exp2()).round() as i32
+}
+
+#[test]
+fn priority_is_damped() {
+    assert_eq!(priority_exposure(400,0.42,0.0,150),400);
+    assert_eq!(priority_exposure(400,f32::NAN,0.0,150),400);
+    assert!((401..=493).contains(&priority_exposure(400,0.01,0.0,150)));
+    assert!(priority_exposure(400,0.9,0.0,150)<400);
+    assert!(priority_exposure(400,0.42,1.0,150)>400);
+}
+
+/// Incremental high-pass trajectory for gyro stabilization, in radians.
+/// Input spans ordered sensor samples in one exposure interval.
+pub fn gyro_step(state:&mut [f32;3], samples:&[[f32;4]], smoothing:f32, pan:i32){
+ for &[dt,x,y,z] in samples {
+   if !(0.0..=0.1).contains(&dt) || ![x,y,z].iter().all(|v|v.is_finite()){
+     *state=[0.;3];continue;
+   }
+   let speed=(x*x+y*y+z*z).sqrt();
+   let tau=match pan{
+     1=>30.0,
+     2=>smoothing*0.25,
+     _=>smoothing/(1.0+(speed-0.15).max(0.0)*5.0)
+   };
+   let decay=(-dt/tau.max(0.01)).exp();
+   for (offset,rate) in state.iter_mut().zip([x,y,z]){
+     *offset=(*offset*decay+rate*dt).clamp(-0.25,0.25);
+   }
+ }
 }

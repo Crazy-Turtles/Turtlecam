@@ -1,4 +1,6 @@
-# TurtleCam 0.1.5
+# TurtleCam 0.1.8
+
+The latest [release-build test report](ROADMAP_RUN.md) covers one SM8475 phone. Acceptance remains open in [MASTER_ROADMAP.md](MASTER_ROADMAP.md).
 
 The signed ARM64 APK installed over 0.1.4 on the SM8475. On the first candidate, ISO 400 and 16,666 µs shutter survived a process restart. Switching to Auto cleared both manual values. On the final build I toggled Output through the paired connection and compared idle and recording screenshots. The grid disappeared and the 4K scene boundaries closely matched. Idle color comes from the ISP. This was a visual check, without a decoded-file comparison. ADB tap injection was unavailable.
 

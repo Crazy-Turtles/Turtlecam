@@ -1,5 +1,7 @@
 # TurtleCam feature audit
 
+The working tree adds Camera2 constrained high-speed Video, silent slow-motion playback, independent ISO and shutter priority, focus timing and spatial highlight recovery. See [tested combinations and limitations](ROADMAP_RUN.md).
+
 See the [current controls](UI_GUIDE.md) and [UI qualification](UI_RESULTS.md). Earlier measurements describe the builds tested at the time.
 
 The [tutorial comparison](TUTORIAL.md) covers the mode menu, Direct Log resolution, camera locks and monitoring. See [current qualification](PART_C.md) for the limits of testing.

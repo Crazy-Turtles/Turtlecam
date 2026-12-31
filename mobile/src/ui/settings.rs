@@ -75,6 +75,24 @@ pub enum Setting {
     WatchVibrate = 83,
     WatchNotify = 84,
     Countdown = 85,
+    Playback = 86,
+    Pull = 87,
+    AfTimeout = 88,
+    CurveTable = 89,
+    Stabilize = 90,
+    SteadyStrength = 91,
+    SteadyCrop = 92,
+    Smoothing = 93,
+    Pan = 94,
+    Rolling = 95,
+    Temporal = 96,
+    ExposureIndex = 97,
+    MiddleGray = 98,
+    Breathing = 99,
+    Horizon = 100,
+    PreviewPriority = 101,
+    PathPolicy = 102,
+    Precision = 103,
 }
 impl Setting {
     pub const ALL: &'static [Self] = &[
@@ -151,6 +169,24 @@ impl Setting {
         Self::WatchVibrate,
         Self::WatchNotify,
         Self::Countdown,
+        Self::Playback,
+        Self::Pull,
+        Self::AfTimeout,
+        Self::CurveTable,
+        Self::Stabilize,
+        Self::SteadyStrength,
+        Self::SteadyCrop,
+        Self::Smoothing,
+        Self::Pan,
+        Self::Rolling,
+        Self::Temporal,
+        Self::ExposureIndex,
+        Self::MiddleGray,
+        Self::Breathing,
+        Self::Horizon,
+        Self::PreviewPriority,
+        Self::PathPolicy,
+        Self::Precision,
     ];
     pub fn key(self) -> usize {
         self as usize
@@ -163,7 +199,8 @@ impl Setting {
             Self::Iso => Panel::Iso,
             Self::Shutter => Panel::Shutter,
             Self::VideoSize => Panel::Resolution,
-            Self::Fps => Panel::Fps,
+            Self::Fps | Self::Playback => Panel::Fps,
+            Self::Pull | Self::AfTimeout => Panel::Focus,
             Self::Codec => Panel::Codec,
             Self::Bitrate => Panel::Rate,
             Self::Mic => Panel::Audio,
@@ -232,6 +269,21 @@ impl Setting {
             Self::Mode => Panel::Mode,
             Self::Transfer => Panel::Color,
             Self::Clip => Panel::Assist,
+            Self::CurveTable => Panel::Color,
+            Self::Stabilize => Panel::Lens,
+            Self::SteadyStrength => Panel::Lens,
+            Self::SteadyCrop => Panel::Lens,
+            Self::Smoothing => Panel::Lens,
+            Self::Pan => Panel::Lens,
+            Self::Rolling => Panel::Lens,
+            Self::Temporal => Panel::Color,
+            Self::ExposureIndex => Panel::Color,
+            Self::MiddleGray => Panel::Color,
+            Self::Breathing => Panel::Focus,
+            Self::Horizon => Panel::Lens,
+            Self::PreviewPriority => Panel::Preview,
+            Self::Precision => Panel::Preview,
+            Self::PathPolicy => Panel::Rate,
         }
     }
     pub fn values(self, s: &Snapshot) -> &[i32] {
@@ -250,6 +302,12 @@ impl Setting {
                 && !(matches!(s.status & 255, 3 | 8) && !still
                     && (matches!(k, 1 | 2 | 21..=24 | 27 | 64 | 65)
                         || matches!(k, 43 | 55) && v[56] == 0)) => "Stop recording to change",
+            89..=103 if !direct => "Direct Log only",
+            90 if self.values(s).len()<2 => "Synchronized gyro unavailable",
+            91..=95 | 100 if v[90]==0 => "Enable gyro EIS",
+            99 if self.values(s).len()<2 => "No focus distance range",
+            86 if mode != 0 || v[11] <= 24 => "Choose faster Video",
+            14 | 15 | 48 if mode == 0 && v[86] > 0 && v[86] < v[11] => "Slow motion is silent",
             12 if direct => "HEVC Main10 required",
             12 | 13 | 54 | 66 | 70 if !video && !direct => "No video encoder",
             13 if v[66] == 0 => "Quality sets the rate",
@@ -260,8 +318,9 @@ impl Setting {
             51 if v[50] != 1 => "Select paired laptop",
             71 | 46 | 73 | 58 | 59 | 60 | 76 | 47 | 56 | 57 if !direct => "Direct Log only",
             46 if matches!(v[73], 1..=3) => "Fixed by transfer",
+            57 if v[43]>=6 => "Built-in output is Rec.709",
             57 if v[56] == 0 => "Enable LUT baking",
-            56 if !matches!(v[43], 2 | 6 | 7) => "Select a conversion or custom LUT",
+            56 if !matches!(v[43], 2 | 6 | 7 | 8) => "Select a conversion or custom LUT",
             55 if v[43] == 0 => "Select a LUT",
             17 if v[16] != 1 => "Select zebra",
             28 if v[16] != 2 => "Select peaking",
@@ -271,7 +330,7 @@ impl Setting {
             34 if mode != 3 => "Time-lapse only",
             31 if mode != 2 => "Burst only",
             37 if !raw && !direct => "Continuous sensor video only",
-            22 if !video => "Sensor framing fixed at 1×",
+            22 if !video && !direct => "Sensor framing fixed at 1×",
             25 | 39 if !video => "ISP video only",
             27 if still => "Automatic still exposure",
             27 if s.manual_iso > 0 => "Manual exposure",
@@ -290,7 +349,7 @@ impl Setting {
         Err(why)
     }
 }
-const TITLES: [&str; 86] = [
+const TITLES: [&str; 104] = [
     "",
     "ISO",
     "Shutter",
@@ -377,6 +436,24 @@ const TITLES: [&str; 86] = [
     "Vibrate on interruption",
     "Post alert notification",
     "Record countdown",
+    "Slow motion playback",
+    "Focus pull duration",
+    "AF timeout",
+    "Transfer evaluation",
+    "Direct Log gyro EIS",
+    "EIS strength",
+    "EIS crop margin",
+    "Smoothing time",
+    "Pan response",
+    "Rolling shutter correction",
+    "Temporal noise reduction",
+    "Processing EI · base 800",
+    "Middle grey reflectance",
+    "Focus crop at closest focus",
+    "Horizon correction",
+    "Preview cadence",
+    "Encoder input",
+    "Output buffer precision",
 ];
 pub fn name(k: usize, v: i32) -> String {
     let choice = |s: &[&str]| s.get(v as usize).unwrap_or(&"Auto").to_string();
@@ -411,6 +488,7 @@ pub fn name(k: usize, v: i32) -> String {
             "Canon Log 3",
             "Blackmagic Film Gen 5",
             "Gamma 2.6",
+            "ACEScc · clipped",
         ]),
         10 => {
             if v == 2160 {
@@ -437,6 +515,21 @@ pub fn name(k: usize, v: i32) -> String {
         20 => choice(&["Sensor", "180°", "90°", "270°"]),
         35 if v == 0 => "Custom MiB…".into(),
         77..=82 => choice(&["Off", "One flash", "Three flashes", "Repeat · 1 min"]),
+        89 if v==0 => "Formula".into(),
+        89 => format!("{v} samples"),
+        90 | 95 => choice(&["Off","On"]),
+        91 | 92 | 96 | 98 | 99 => format!("{v}%"),
+        93 => format!("{v} ms"),
+        94 => choice(&["Auto","Locked","Follow"]),
+        97 => format!("EI {v}"),
+        100 => choice(&["Off","Low","Full"]),
+        101 => choice(&["Adaptive","Full","15 fps","5 fps"]),
+        103 => choice(&["8-bit","FP16 · SDR display"]),
+        102 => choice(&["Auto","Portable P010","Require GPU sharing"]),
+        86 if v == 0 => "Real time".into(),
+        86 => format!("{v} fps · silent"),
+        87 if v == 0 => "4 frames".into(),
+        87 | 88 => format!("{v} ms"),
         85 if v == 0 => "Off".into(),
         85 => format!("{v} s"),
         75 | 83 | 84 => choice(&["Off", "On"]),
@@ -501,9 +594,10 @@ pub fn name(k: usize, v: i32) -> String {
             "Soft contrast",
             "S-Log3 to Rec.709",
             "HLG to Rec.709",
+            "LogC3 to Rec.709",
         ]),
         58 => format!("+{v} stops"),
-        59 => choice(&["Off", "On"]),
+        59 => choice(&["Off", "Neutral", "Channel", "Spatial"]),
         60 => choice(&["Off", "Low", "Medium", "High"]),
         64 if v == 0 => "Use AWB".into(),
         64 => format!("{v} K"),
@@ -533,7 +627,7 @@ pub fn name(k: usize, v: i32) -> String {
             } else if v == 0 {
                 "Infinity".into()
             } else {
-                format!("{:.1} m", 10. / v as f32)
+                format!("~{:.2} m", 10. / v as f32)
             }
         }
         27 => format!("{v:+} EV"),

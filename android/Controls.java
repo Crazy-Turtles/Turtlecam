@@ -71,6 +71,10 @@ final class Controls {
         }
         return false;
     }
+    List<Integer> nativeRates;
+    final Set<Integer> fastRates=new HashSet<>();
+    boolean highSpeed(){return mode()==Profile.VIDEO && fastRates.contains(get(11));}
+    int playback(){return mode()==Profile.VIDEO && get(86)<get(11)?get(86):0;}
     boolean convert25;
     void init(CameraCharacteristics c,Size base,Size[] recorder,boolean audio){
         choices.clear();values.clear();
@@ -83,12 +87,14 @@ final class Controls {
         }
         add(10,sizes);
         List<Integer> fps=new ArrayList<>();
-        for(int n:new int[]{30,24,25,60,15})
-            if(Arrays.asList(c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)).contains(new Range<>(n,n)))fps.add(n);
+        for(Range<Integer> r:c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES))
+            if(r.getLower().equals(r.getUpper()) && r.getUpper()>0 && !fps.contains(r.getUpper()))fps.add(r.getUpper());
+        Collections.sort(fps);
+        if(fps.remove(Integer.valueOf(30)))fps.add(0,30);
         convert25=!fps.contains(25) && fps.contains(30);
         if(fps.isEmpty())fps.add(30);
         if(convert25)fps.add(25);
-        add(11,fps);
+        nativeRates=new ArrayList<>(fps);add(11,fps);
         add(12,encoder("video/hevc",base.getWidth(),base.getHeight(),30,16)?new int[]{0,1}:new int[]{0});
         add(13,16,24,40,60,80,100,120,150,200,250,300,400,8,160);
         add(14,audio?new int[]{1,0}:new int[]{0});
@@ -183,11 +189,15 @@ final class Controls {
             if(fixed)b.set(CaptureRequest.CONTROL_AWB_MODE,CaptureRequest.CONTROL_AWB_MODE_OFF);
         }
         if(choices.containsKey(22))b.set(CaptureRequest.CONTROL_ZOOM_RATIO,get(22)/10f);
-        if(choices.containsKey(23)){
-            int mode=has(c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES),3)?3:4;
-            if(get(23)>=0)b.set(CaptureRequest.CONTROL_AF_MODE,0);
-            else if(has(c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES),mode))b.set(CaptureRequest.CONTROL_AF_MODE,mode);
-            b.set(CaptureRequest.LENS_FOCUS_DISTANCE,get(23)>=0?get(23)/10f:null);
+        int[] af=c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        if(choices.containsKey(23) && get(23)>=0){
+            b.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_OFF);
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE,get(23)/10f);
+        }else{
+            int continuous=has(af,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                ?CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO:CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
+            if(has(af,continuous))b.set(CaptureRequest.CONTROL_AF_MODE,continuous);
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE,null);
         }
         if(choices.containsKey(24))b.set(CaptureRequest.FLASH_MODE,get(24)*2);
         if(choices.containsKey(25))b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,get(25));

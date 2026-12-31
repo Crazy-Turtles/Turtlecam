@@ -137,6 +137,7 @@ def write_dng(path,width,height,pixels,row,model="TurtleCam Android",illuminant_
         out.write(struct.pack("<I",0));out.write(extras);out.write(pixels)
 
 def main():
+    import sys
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input",type=Path)
     parser.add_argument("output",type=Path)
@@ -149,8 +150,8 @@ def main():
         magic,width,height,first=struct.unpack("<4sIIQ",file.read(20))
     if magic not in (b"TR01",b"TR10",b"TRB1",b"TRL1",b"TRL2") or not 0<width<=16384 or not 0<height<=16384:raise ValueError("RAW header")
     args.output.mkdir(parents=True,exist_ok=True)
-    subprocess.run(["cargo","+stable","build","--locked","-p","turtle-core","--bin","traw"],cwd=ROOT,check=True)
-    command=[str(ROOT/"target/debug/traw.exe"),str(args.input.resolve()),"--frame-stream"]
+    subprocess.run(["cargo","+stable","build","--release","--locked","-p","turtle-core","--bin","traw"],cwd=ROOT,check=True)
+    command=[str(ROOT/"target/release"/("traw.exe" if sys.platform=="win32" else "traw")),str(args.input.resolve()),"--frame-stream"]
     if args.limit:command.append(str(args.limit))
     with args.input.with_suffix(".csv").open(newline="",encoding="utf-8") as file:
         report=csv.DictReader(file)

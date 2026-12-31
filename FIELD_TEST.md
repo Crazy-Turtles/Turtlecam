@@ -1,5 +1,7 @@
 # TurtleCam field test
 
+Run `python phone-tests/check_take.py path/to/take.mp4 24` with the playback cadence. For uncompressed TR10 or TR01, use the .traw path and keep the corresponding CSV beside it. Check the [current test report](ROADMAP_RUN.md) before comparing device results.
+
 For each profile record 10 seconds, decode every frame, compare timestamps, AAC end, colour tags, bitrate, P010 plane coverage, framing and LUT output. Then exercise locked Stop, storage reserve, audio loss, force-stop recovery and thermal shutdown. Record 100 start/stop cycles and three 30-minute trials per supported mode with the build ID and drop counts.
 
 This is a debug build. Full 4096 × 3072 RAW10 at 24 fps with audio has shown stalls and early stops on the test phone. Start with half resolution for lower disk bandwidth. See the [feature audit](FEATURES.md) and [test ledger](STATUS.md). Use disposable test footage. Keep a second camera running for any important take.

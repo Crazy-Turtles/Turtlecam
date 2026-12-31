@@ -20,7 +20,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
     private int program,texture,transform,mode,flip,step;
     private volatile boolean valid;
     private boolean logged;
-    volatile boolean fromRaw,baked;
+    volatile boolean fromRaw,baked,gradeOutput;
     volatile Lut displayLut;
     final AtomicBoolean frameFree=new AtomicBoolean(true);
     private final AtomicBoolean freshRgb=new AtomicBoolean();
@@ -35,7 +35,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         hidden=true;
         super.onPause();
         synchronized(this){
-            freshRgb.set(false);
+            clearFrame();freshRgb.set(false);
             frameFree.set(true);
             uploadedAt=receivedAt=0;
             valid=false;
@@ -47,13 +47,19 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         super.onResume();
     }
     boolean visibleForMonitor(){return !hidden && valid;}
+    int sourceStatus(boolean direct){
+        if(!clean || !direct)return 0;
+        if(!fromRaw || uploadedAt==0)return 3;
+        long age=android.os.SystemClock.elapsedRealtime()-uploadedAt;
+        return age<150?(gpuMonitor?(fpMonitor?5:4):1):age<500?2:3;
+    }
     boolean hasLiveMonitor(){
         return clean && fromRaw && valid && uploadedAt>0 && android.os.SystemClock.elapsedRealtime()-uploadedAt<150;
     }
     private boolean useProcessed;
     synchronized void resetMonitor(){
         removeCallbacks(expiry);
-        monitorPixels=null;rawMask=false;pendingMask=null;clipPermille=-1;
+        clearFrame();gpuMonitor=false;monitorPixels=null;rawMask=false;pendingMask=null;clipPermille=-1;
         freshRgb.set(false);
         frameFree.set(true);
         baked=false;
@@ -76,14 +82,49 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         }
     };
-    synchronized void acceptRgb(ByteBuffer data,int w,int h){
+    volatile long idleEpoch;
+    private static native long exportFrame(int buffer,int w,int h,boolean fp);
+    private static native int importFrame(long handle);
+    private static native void discard(long handle);
+    private long pendingFrame;
+    private volatile boolean copyOnly;
+    volatile boolean gpuMonitor,fpMonitor;
+    boolean allowFloat(){return !copyOnly;}
+    private boolean pendingFloat;
+    private static final class NativePreview {static { System.loadLibrary("turtlebuffer"); } static void load(){} }
+    private void clearFrame(){
+        if(pendingFrame!=0){discard(pendingFrame);pendingFrame=0;}
+    }
+    boolean offerGpu(int buffer,int w,int h,long epoch,boolean fp){
+        if(copyOnly || !clean)return false;
+        long frame;
+        try{
+            NativePreview.load();
+            frame=exportFrame(buffer,w,h,fp);
+        }catch(LinkageError e){Log.w("TurtleCam","GPU preview bridge unavailable",e);copyOnly=true;return false;}
+        if(frame<0 && frame>=-65535){
+            Log.w("TurtleCam","EGL preview export failed "+frame+" using CPU");
+            copyOnly=true;return false;
+        }
+        synchronized(this){
+            if((epoch>=0 && epoch!=idleEpoch) || !fromRaw || hidden || !valid || pendingFrame!=0){
+                discard(frame);frameFree.set(true);return true;
+            }
+            pendingFloat=fp;pendingFrame=frame;monitorWidth=w;monitorHeight=h;
+            if(receivedAt==0)postDelayed(expiry,500);
+            receivedAt=android.os.SystemClock.elapsedRealtime();
+            requestRender();return true;
+        }
+    }
+    synchronized void acceptRgb(ByteBuffer data,int w,int h,long epoch){
+        if(epoch>=0 && epoch!=idleEpoch){frameFree.set(true);return;}
         if(!fromRaw || hidden || !valid){frameFree.set(true);return;}
         if(receivedAt==0 || android.os.SystemClock.elapsedRealtime()-receivedAt>=500){removeCallbacks(expiry);postDelayed(expiry,500);}
         receivedAt=android.os.SystemClock.elapsedRealtime();
         if(monitorPixels==null || monitorPixels.capacity()!=w*h*4)monitorPixels=ByteBuffer.allocateDirect(w*h*4);
         monitorPixels.clear();monitorPixels.put(data).flip();
         monitorWidth=w;monitorHeight=h;
-        if(clipping){
+        if(clipping && !rawMask){
             int count=0,total=0;
             for(int i=3;i<monitorPixels.limit();i+=16){if(monitorPixels.get(i)!=0)count++;total++;}
             clipPermille=Math.round(1000f*count/Math.max(1,total));
@@ -101,6 +142,9 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
     private int maskWidth,maskHeight,maskTexture;
     private volatile boolean rawMask;
     private long approximateAt;
+    volatile boolean meterPriority;
+    volatile float displayLuma;
+    volatile long lumaTime;
     private final ByteBuffer meterPixels=ByteBuffer.allocateDirect(32*18*4);
     boolean sensorClip(){
         long now=android.os.SystemClock.elapsedRealtime();
@@ -130,7 +174,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
             }
         }
         glUniform1i(glGetUniformLocation(program,"maskTex"),3);
-        glUniform1i(glGetUniformLocation(program,"clip"),!clipping?0:useProcessed?1:sensorClip()?2:3);
+        glUniform1i(glGetUniformLocation(program,"clip"),!clipping?0:rawMask && sensorClip()?2:useProcessed?1:3);
         glActiveTexture(GL_TEXTURE0);
     }
     volatile boolean clean,levelEnabled;
@@ -138,6 +182,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
     volatile boolean bubble;
     volatile float bubbleX,bubbleY;
     volatile Framing framing=new Framing(1,1,1,1,1,1,1,false);
+    volatile float logCrop=1;
     int effectiveMagnify(){return clean?1:magnify;}
     volatile int frameX,frameW,frameH;
     volatile float stretch=1f;
@@ -238,7 +283,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         "uniform vec4 horizon;uniform vec3 bubbleGuide;uniform sampler2D maskTex,lut;uniform int clip;uniform highp float dim;uniform highp vec3 domainMin,domainMax;uniform int mode; uniform vec2 pixel; varying vec2 screen;uniform vec4 tuning;uniform vec4 lines;uniform float lookAmount;"+
         "float y(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}"+
         "vec3 source(vec2 p){return useLog==1?texture2D(logImage,p).rgb:texture2D(feed,p).rgb;}float sampleY(vec2 d){return y(source(uv+d*pixel));}"+
-        "void main(){vec3 c=source(uv);float rawWhite=max(max(c.r,c.g),c.b);if(clip==4){gl_FragColor=vec4(step(.98,rawWhite));return;}c.g*=1.-tuning.z;"+
+        "void main(){vec3 c=source(uv);float rawWhite=max(max(c.r,c.g),c.b);if(clip==4){gl_FragColor=vec4(step(.98,rawWhite),y(texture2D(feed,uv).rgb),0.,1.);return;}c.g*=1.-tuning.z;"+
         "if(tuning.w==1.)c=mix(c,clamp((c-.5)*vec3(1.09,1.05,.98)+vec3(.53,.50,.47),0.,1.),lookAmount);"+
         "if(tuning.w==4.)c=mix(c,clamp((c-.5)*vec3(1.03,1.04,1.08)+vec3(.47,.50,.53),0.,1.),lookAmount);"+
         "if(tuning.w==5.)c=mix(c,clamp((c-.5)*.84+.5,0.,1.),lookAmount);"+
@@ -465,6 +510,27 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_2D,rawTexture);
         synchronized(this){
+        if(pendingFrame!=0){
+            int result=importFrame(pendingFrame);
+            if(result==0 && android.os.SystemClock.elapsedRealtime()-receivedAt<200){
+                postDelayed(this::requestRender,6);
+            }else{
+                clearFrame();
+                if(result>0){
+                    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+                    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+                    allocatedWidth=allocatedHeight=0;
+                    if(!gpuMonitor)Log.i("TurtleCam","Preview EGL image "+monitorWidth+"x"+monitorHeight);
+                    gpuMonitor=true;fpMonitor=pendingFloat;uploadedAt=receivedAt;monitorUploads.incrementAndGet();
+                }else{
+                    copyOnly=true;gpuMonitor=false;
+                    Log.w("TurtleCam","Preview import failed "+result+" using CPU");
+                }
+                frameFree.set(true);
+            }
+        }
         if(freshRgb.getAndSet(false)){
             try{
             if(allocatedWidth!=monitorWidth || allocatedHeight!=monitorHeight){
@@ -483,6 +549,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         useProcessed=output && fromRaw && uploadedAt>0 && android.os.SystemClock.elapsedRealtime()-uploadedAt<500;
         }
+        glUniform1f(flip,1f/(effectiveMagnify()*(useProcessed?1f:logCrop)));
         // The processed monitor already contains the encoder crop.
         if(!useProcessed){
             Framing f=framing;
@@ -495,7 +562,8 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         fitFrame();
         bindMonitor(program);
         Lut current=look>=6?displayLut:custom;
-        boolean useGrade=!output && (look==2 || look>=6) && current!=null && !(useProcessed && baked);
+        boolean conversion=look>=6 && useProcessed && !baked;
+        boolean useGrade=current!=null && ((!output && look==2) || (conversion && gradeOutput));
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D,atlas);
         if(current!=null && current!=uploaded){
@@ -514,16 +582,21 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         bindMask();
         long now=android.os.SystemClock.elapsedRealtime();
-        if(clipping && !sensorClip() && now-approximateAt>500 && liveFbo!=0){
+        if((meterPriority || clipping && !sensorClip()) && now-approximateAt>(meterPriority?150:500) && liveFbo!=0){
             approximateAt=now;
             glBindFramebuffer(GL_FRAMEBUFFER,liveFbo);
             glViewport(0,0,32,18);
             glUniform1i(glGetUniformLocation(program,"clip"),4);
             glDrawArrays(GL_TRIANGLE_STRIP,0,4);
             meterPixels.clear();glReadPixels(0,0,32,18,GL_RGBA,GL_UNSIGNED_BYTE,meterPixels);
-            int hits=0;
-            for(int i=0;i<meterPixels.capacity();i+=4)if(meterPixels.get(i)!=0)hits++;
-            clipPermille=Math.round(hits*1000f/576);
+            int hits=0,total=0;
+            for(int i=0;i<meterPixels.capacity();i+=4){
+                if(meterPixels.get(i)!=0)hits++;
+                total+=meterPixels.get(i+1)&255;
+            }
+            displayLuma=total/(576f*255);
+            lumaTime=now;
+            if(!sensorClip())clipPermille=Math.round(hits*1000f/576);
             glBindFramebuffer(GL_FRAMEBUFFER,0);fitFrame();bindMask();
         }
         if(output)glUniform1i(glGetUniformLocation(program,"clip"),0);

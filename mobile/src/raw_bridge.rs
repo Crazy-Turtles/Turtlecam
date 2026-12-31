@@ -338,3 +338,34 @@ extern "system" fn Java_dev_turtle_cam_Capture_meterBayer(
         ) as u8
     }
 }
+
+#[no_mangle]
+extern "system" fn Java_dev_turtle_cam_Capture_adjustExposure(
+    _env: JNIEnv, _class: JClass, value: i32, luma: f32, ev: f32, elapsed_ms: i32,
+) -> i32 {
+    turtle_core::priority_exposure(value,luma,ev,elapsed_ms)
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_turtle_cam_RawEncoder_curveTable(
+    env: JNIEnv, _class:JClass, curve:i32, data:JByteBuffer,
+) -> u8 {
+    let (Ok(ptr),Ok(size))=(env.get_direct_buffer_address(&data),env.get_direct_buffer_capacity(&data)) else{return 0;};
+    if ptr.is_null() || !matches!(size,16384|65536){return 0;}
+    // The newly allocated direct buffer stays exclusively owned by the GL thread.
+    turtle_core::transfer::table(curve,unsafe{std::slice::from_raw_parts_mut(ptr,size)}) as u8
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_turtle_cam_MotionCrop_integrate(
+ env:JNIEnv,_class:JClass,data:JByteBuffer,count:i32,smoothing:f32,pan:i32
+){
+ let (Ok(ptr),Ok(size))=(env.get_direct_buffer_address(&data),env.get_direct_buffer_capacity(&data)) else{return;};
+ if ptr.is_null() || !(0..=128).contains(&count) || size<16*(1+count as usize) || ptr.align_offset(4)!=0{return;}
+ // The renderer owns the direct scratch space for this synchronous call.
+ unsafe{
+ let state=&mut *ptr.cast::<[f32;3]>();
+ let rows=std::slice::from_raw_parts(ptr.add(16).cast::<[f32;4]>(),count as usize);
+ turtle_core::gyro_step(state,rows,smoothing,pan);
+ }
+}

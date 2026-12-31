@@ -6,4 +6,6 @@ pub const ITEMS: &[Setting] = &[
     Setting::Desqueeze,
     Setting::Magnify,
     Setting::PreviewTint,
+    Setting::PreviewPriority,
+    Setting::Precision,
 ];

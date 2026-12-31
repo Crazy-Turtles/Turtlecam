@@ -32,9 +32,9 @@ final class RawWriter {
     private volatile long committedTimestamp;
     long committedTimestamp(){return committedTimestamp;}
     final int capacity;
-    RawWriter(android.os.ParcelFileDescriptor file,RemoteLink.Sink remote,long bytes,long targetBytes){
+    RawWriter(android.os.ParcelFileDescriptor file,RemoteLink.Sink remote,long bytes,long targetBytes,long budget){
         this.fd=file==null?-1:file.getFd();this.file=file;this.remote=remote;frameCapacity=(int)targetBytes;
-        capacity=(int)Math.max(2,Math.min(12,192L*1024*1024/bytes));
+        capacity=(int)Math.max(2,Math.min(12,(budget-3*bytes)/(bytes+targetBytes)));
         io=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(capacity),
             runnable->new Thread(runnable,"RAW disk"));
     }
@@ -99,12 +99,25 @@ final class RawWriter {
         peak=Math.max(peak,io.getQueue().size());
         return true;
     }
-    int finish(){
+    int finish(Runnable progress){
         compressors.shutdown();
         io.shutdown();
         boolean interrupted=false;
-        while(!io.isTerminated()){
-            try{io.awaitTermination(1,TimeUnit.SECONDS);}
+        int previous=completed.get();
+        long deadline=android.os.SystemClock.elapsedRealtime()+10000;
+        while(!io.isTerminated() || !compressors.isTerminated()){
+            if(android.os.SystemClock.elapsedRealtime()>=deadline){
+                failed=true;
+                Log.e("TurtleCam","RAW drain timeout, committed="+completed.get()+" timestamp="+committedTimestamp);
+                if(interrupted)Thread.currentThread().interrupt();
+                return -1;
+            }
+            int current=completed.get();
+            if(current!=previous){
+                previous=current;
+                progress.run();
+            }
+            try{(io.isTerminated()?compressors:io).awaitTermination(1,TimeUnit.SECONDS);}
             catch(InterruptedException e){interrupted=true;}
         }
         if(interrupted)Thread.currentThread().interrupt();

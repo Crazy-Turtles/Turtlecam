@@ -30,10 +30,10 @@ fn live_settings_preserve_recording_configuration() {
     for key in [1, 2, 11, 21, 22, 23, 24, 43, 46, 55, 64, 71, 72, 73] {
         s.options[key] = vec![0, 1];
     }
-    for k in [Setting::Iso, Setting::Shutter, Setting::Focus, Setting::Torch, Setting::Lut, Setting::Kelvin] {
+    for k in [Setting::Zoom, Setting::Iso, Setting::Shutter, Setting::Focus, Setting::Torch, Setting::Lut, Setting::Kelvin] {
         assert!(k.enabled(&s).is_ok(), "{k:?}");
     }
-    for k in [Setting::Zoom, Setting::Fps, Setting::DirectSize, Setting::Transfer, Setting::Space, Setting::Mode] {
+    for k in [Setting::Fps, Setting::DirectSize, Setting::Transfer, Setting::Space, Setting::Mode] {
         assert!(k.enabled(&s).is_err(), "{k:?}");
     }
     s.v[56] = 1;

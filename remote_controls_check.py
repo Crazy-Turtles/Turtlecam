@@ -20,7 +20,7 @@ def main():
     passed=[];rejected=[];fixed=[]
     # Camera switching invalidates the available set and is exercised last.
     for key,item in sorted(initial["options"].items(),key=lambda pair:int(pair[0])):
-        if key in ("62","63"):
+        if key in ("52","62","63") or item["current"] not in {v["value"] for v in item["choices"]}:
             fixed.append(item["title"])
             continue
         if key=="38":continue
@@ -47,8 +47,21 @@ def main():
         ok,why=wait_value(token,"38",other["value"]);print("Camera switch",ok,why,flush=True)
         request(token,"CMD "+str(3800+old))
         ok,why=wait_value(token,"38",old);print("Camera restored",ok,why,flush=True)
+    # A lens change publishes the menu before its capture session is ready.
+    time.sleep(2)
+    for key in ("72","73","46","21","64","43","56","11","86"):
+        if key not in initial["options"]:continue
+        old=initial["options"][key]["current"]
+        item=snapshot(token)["options"][key]
+        if item["current"]==old:continue
+        ix=next(v["index"] for v in item["choices"] if v["value"]==old)
+        request(token,"CMD "+str(int(key)*100+ix))
+        if not wait_value(token,key,old)[0]:raise RuntimeError("Could not restore "+key)
+    manual=list(map(int,request(token,"SNAP").split(";")[3:5]))
     request(token,"CMD 100200");time.sleep(.4)
     request(token,"CMD 216667");time.sleep(.4)
     print("Manual ISO and exposure:",snapshot(token)["iso"],snapshot(token)["shutter_us"],flush=True)
     request(token,"CMD 100000")
+    for k,value in enumerate(manual,1):
+        if value:request(token,"CMD "+str(k*100000+value))
 if __name__=="__main__":main()

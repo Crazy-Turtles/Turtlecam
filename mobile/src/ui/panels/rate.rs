@@ -4,4 +4,5 @@ pub const ITEMS: &[Setting] = &[
     Setting::Bitrate,
     Setting::Quality,
     Setting::Gop,
+    Setting::PathPolicy,
 ];

@@ -73,6 +73,8 @@ final class RawEncoder implements AutoCloseable {
         return new int[]{1};
     }
     private final MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+    float[] lensMatrix;
+    private final float[] calibrated=new float[9];
     private final float[] matrix=new float[9];
     private final int[] black=new int[4];
     private int white,cfa;
@@ -92,13 +94,66 @@ final class RawEncoder implements AutoCloseable {
         return id[0];
     }
     void monitor(GpuPreview view){monitor=view;view.fromRaw=true;}
+    private long idleEpoch=-1;
+    void monitorIdle(GpuPreview view,long epoch,boolean baked){
+        synchronized(view){
+            if(view.idleEpoch!=epoch)return;
+            idleEpoch=epoch;
+            monitor(view);
+            view.baked=baked;
+        }
+    }
+    private static final java.util.LinkedHashMap<String,byte[]> binaries=new java.util.LinkedHashMap<>();
+    private void loadProgram(String source)throws IOException{
+        String key=glGetString(GL_RENDERER)+"/"+glGetString(GL_VERSION)+"/"+source;
+        int[] status=new int[1];
+        byte[] cached;
+        synchronized(binaries){cached=binaries.get(key);}
+        if(cached!=null){
+            java.nio.ByteBuffer data=java.nio.ByteBuffer.allocateDirect(cached.length).put(cached);
+            data.flip();
+            int format=data.getInt();
+            glProgramBinary(program,format,data.slice(),data.remaining());
+            glGetProgramiv(program,GL_LINK_STATUS,status,0);
+            if(glGetError()==GL_NO_ERROR && status[0]!=0)return;
+            synchronized(binaries){binaries.remove(key);}
+            glDeleteProgram(program);program=glCreateProgram();
+        }
+        glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS,status,0);
+        boolean cache=status[0]>0;
+        if(cache)glProgramParameteri(program,GL_PROGRAM_BINARY_RETRIEVABLE_HINT,GL_TRUE);
+        int id=shader(GL_COMPUTE_SHADER,source);
+        glAttachShader(program,id);glLinkProgram(program);glDeleteShader(id);
+        glGetProgramiv(program,GL_LINK_STATUS,status,0);
+        require(status[0]!=0,glGetProgramInfoLog(program));
+        if(!cache)return;
+        glGetProgramiv(program,GL_PROGRAM_BINARY_LENGTH,status,0);
+        int length=status[0];
+        if(length<=0 || length>1048576)return;
+        java.nio.ByteBuffer data=java.nio.ByteBuffer.allocateDirect(length);
+        int[] format=new int[1];
+        glGetProgramBinary(program,length,status,0,format,0,data);
+        if(glGetError()!=GL_NO_ERROR || status[0]!=length)return;
+        byte[] bytes=java.nio.ByteBuffer.allocate(length+4).putInt(format[0]).put(data).array();
+        synchronized(binaries){
+            binaries.put(key,bytes);
+            if(binaries.size()>6)binaries.remove(binaries.keySet().iterator().next());
+        }
+    }
+    private boolean monitorReady,monitorFp,wantFp;
+    private long nextPreviewNs;
+    private int cadence=1;
+    private long recoverAfter;
     private void updateMonitor(){
+        if(!monitorReady)return;
         if(monitor==null || jobs.size()>=2 || !monitor.visibleForMonitor() || !monitor.frameFree.compareAndSet(true,false))return;
+        if(monitor.offerGpu(monitorBuffer,width/4,height/4,idleEpoch,monitorFp))return;
+        if(monitorFp){monitor.frameFree.set(true);return;}
         int n=(width/4)*(height/4)*4;
         glBindBuffer(GL_SHADER_STORAGE_BUFFER,monitorBuffer);
         java.nio.ByteBuffer pixels=(java.nio.ByteBuffer)glMapBufferRange(GL_SHADER_STORAGE_BUFFER,0,n,GL_MAP_READ_BIT);
         try{
-            if(pixels!=null)monitor.acceptRgb(pixels,width/4,height/4);
+            if(pixels!=null)monitor.acceptRgb(pixels,width/4,height/4,idleEpoch);
             else monitor.frameFree.set(true);
         }finally{
             if(pixels!=null)glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
@@ -129,8 +184,8 @@ final class RawEncoder implements AutoCloseable {
     }
     private static final String FRAG="#version 310 es\n"+
         "layout(local_size_x=8,local_size_y=8) in;layout(std430,binding=0) writeonly buffer Output{uint dst[];};layout(std430,binding=1) writeonly buffer Monitor{uint monitorPixels[];};"+
-        "precision highp float;precision highp int;uniform highp usampler2D mosaic;uniform highp sampler3D bakedLut;uniform int bake;uniform float lutAmount,lutSize;uniform vec3 lutMin,lutMax;"+
-        "uniform highp sampler2D shading;uniform int hasMap,recover;uniform float sharpen,noiseMix;uniform mat3 destination;uniform float exposureScale;uniform vec4 pedestal,gain;uniform float white;uniform mat3 ccm;uniform int nativeCrop,cfa,hdr,rec709,out709,outCurve,height,width,stride,rows;"+
+        "precision highp float;precision highp int;uniform highp usampler2D mosaic,prior;uniform float temporal,cropZoom;uniform vec3 correction,scanDelta;uniform highp sampler3D bakedLut;uniform int bake;uniform float lutAmount,lutSize;uniform vec3 lutMin,lutMax;"+
+        "uniform highp sampler2D shading;uniform int hasMap,recover,writePreview,fpPreview;uniform float sharpen,noiseMix;uniform mat3 destination;uniform float exposureScale;uniform vec4 pedestal,gain;uniform float white;uniform mat3 ccm;uniform int nativeCrop,cfa,hdr,rec709,out709,outCurve,height,width,stride,rows;"+
         "float log3(float x){return (x<.01125?95.+x*(171.21029469-95.)/.01125:420.+261.5*log((x+.01)/.19)/log(10.))/1023.;}"+
         "float hlg(float x){return x<=1./12.?sqrt(3.*x):.17883277*log(12.*x-.28466892)+.55991073;}"+
         "float pq(float x){float y=pow(clamp(x*.1,0.,1.),2610./16384.);return pow((3424./4096.+2413./128.*y)/(1.+2392./128.*y),2523./32.);}"+
@@ -157,11 +212,22 @@ final class RawEncoder implements AutoCloseable {
         "if(hdr==17)return (64.+876.*(.24136077*log(1.+87.09937546*y)/log(10.)+.092864125))/1023.;"+
         "if(hdr==18)return y<.014?1.9754798*y+.12512219:.36726845*log(1.+14.98325*y)/log(10.)+.12240537;"+
         "if(hdr==19)return x<.005?8.2836059324*x+.0924657534:.08692876065*log(x+.00549407243)+.5300133392;"+
+        // https://docs.acescentral.com/encodings/acescc/ · MP4 clamps the signed toe.
+        "if(hdr==21)return (log2(x<1./32768.?1./65536.+.5*x:x)+9.72)/17.52;"+
         "if(hdr==20)return pow(x,1./2.6);"+
         "if(hdr==8)return x<=.00262409?10.44426855*x:(log2(x+.0075)+7.)*.07329248;return log3(x);}"+
+        "uniform highp sampler2D curveMap;uniform int tableEnd;"+
+        "float lookupCurve(float x){if(tableEnd==0 || x>16.)return curve(x);"+
+        "float u=sqrt(sqrt(max(x,0.)/16.))*float(tableEnd);int i=min(int(u),tableEnd-1);"+
+        "return mix(texelFetch(curveMap,ivec2(i%256,i/256),0).r,texelFetch(curveMap,ivec2((i+1)%256,(i+1)/256),0).r,u-float(i));}"+
         // Interpolate the four Bayer planes separately, preserving black levels and CFA phase.
-        "float rawAt(ivec2 p){ivec2 hi=textureSize(mosaic,0)-1;return float(texelFetch(mosaic,clamp(p,p&ivec2(1),hi-((hi-p)&ivec2(1))),0).r);}"+
+        "float site(ivec2 p){ivec2 hi=textureSize(mosaic,0)-1;p=clamp(p,p&ivec2(1),hi-((hi-p)&ivec2(1)));float v=float(texelFetch(mosaic,p,0).r);if(temporal>0.){float last=float(texelFetch(prior,p,0).r);float delta=abs(last-v)/white;v=mix(v,last,temporal*(1.-smoothstep(.003,.022,delta))*(1.-step(.96*white,max(v,last))));}return v;}"+
         // A 2x2 output group shares one 4x4 CFA footprint. Gather each site only once.
+        "float rawAt(ivec2 p){float a=site(p);if(noiseMix>0.){"+
+        "vec4 d=vec4(site(p+ivec2(2,0)),site(p-ivec2(2,0)),site(p+ivec2(0,2)),site(p-ivec2(0,2)))-a;"+
+        "vec4 weight=1.-smoothstep(vec4(.006*white),vec4(.04*white),abs(d));"+
+        "if(a<.97*white)a+=noiseMix*dot(d,weight)/(1.+dot(weight,vec4(1.)));}return a;}"+
+        "vec4 cell(ivec2 p){return vec4(rawAt(p),rawAt(p+ivec2(1,0)),rawAt(p+ivec2(0,1)),rawAt(p+ivec2(1,1)));}"+
         "vec4 lineAt(ivec2 p){return vec4(rawAt(p-ivec2(1,0)),rawAt(p),rawAt(p+ivec2(1,0)),rawAt(p+ivec2(2,0)));}"+
         "vec4 leftPair(vec4 x,vec4 y){return vec4(x.y,(x.x+x.z)*.5,y.y,(y.x+y.z)*.5);}"+
         "vec4 rightPair(vec4 x,vec4 y){return vec4((x.y+x.w)*.5,x.z,(y.y+y.w)*.5,y.z);}"+
@@ -169,34 +235,37 @@ final class RawEncoder implements AutoCloseable {
         "t=max(t-pedestal,vec4(0.))/(white-pedestal);"+
         "sensorFlag=max(sensorFlag,step(.98,max(max(t.x,t.y),max(t.z,t.w))));vec4 b=vec4(t[cfa],t[cfa^1],t[cfa^2],t[cfa^3])*gain;"+
         "if(hasMap==1){vec2 size=vec2(textureSize(shading,0));vec4 m=texture(shading,(vec2(p)/vec2(textureSize(mosaic,0))*(size-1.)+.5)/size);b*=cfa<2?m:m.xzyw;}"+
-        "if(recover==1){float peak=max(max(b.x,b.w),max(b.y,b.z));b=mix(b,vec4(peak),smoothstep(.85,1.,max(max(t.x,t.y),max(t.z,t.w))));}else b=min(b,vec4(min(min(gain.x,gain.y),min(gain.z,gain.w))));"+
+        "if(recover==0){b=min(b,vec4(min(min(gain.x,gain.y),min(gain.z,gain.w))));}else{"+
+        "vec4 clipped=smoothstep(vec4(.98),vec4(1.),vec4(t[cfa],t[cfa^1],t[cfa^2],t[cfa^3]));"+
+        "float confidence=max(max(clipped.x,clipped.y),max(clipped.z,clipped.w));"+
+        "if(confidence>0.){float peak=max(max(b.x,b.w),max(b.y,b.z));vec4 estimate=vec4(peak);"+
+        "if(recover==3){vec4 sum=vec4(0.);float n=0.;ivec2 base=p-(p&ivec2(1));"+
+        "for(int k=0;k<4;k++){ivec2 delta=k==0?ivec2(-2,0):k==1?ivec2(2,0):k==2?ivec2(0,-2):ivec2(0,2);"+
+        "vec4 u=max(cell(base+delta)-pedestal,vec4(0.))/(white-pedestal);if(all(lessThan(u,vec4(.975)))){sum+=vec4(u[cfa],u[cfa^1],u[cfa^2],u[cfa^3])*gain;n+=1.;}}"+
+        "vec4 valid=1.-clipped;float support=dot(sum,valid);if(support>.01){vec4 projected=sum*dot(b,valid)/support;estimate=mix(estimate,max(b,min(projected,vec4(4.*peak))),n*.25);}}"+
+        "b=mix(b,estimate,recover==1?vec4(confidence):clipped);}}"+
         "vec3 rgb=ccm*vec3(b.x,.5*(b.y+b.z),b.w);"+
         "vec3 v=max(destination*rgb*exposureScale,vec3(0.));" +
-        "vec3 result=clamp(vec3(curve(v.r),curve(v.g),curve(v.b)),0.,1.);if(bake==1){vec3 coord=(clamp((result-lutMin)/(lutMax-lutMin),0.,1.)*(lutSize-1.)+.5)/lutSize;result=mix(result,texture(bakedLut,coord).rgb,lutAmount);}return result;}"+
-        // Separable range-weighted pairs on the same CFA phase before WB and transfer.
-        // Leave highlights alone, including the sensor clipping mask.
-        "void pairNR(inout vec4 a,inout vec4 b){vec4 d=b-a;"+
-        "vec4 w=(1.-smoothstep(vec4(.006*white),vec4(.04*white),abs(d)))*(1.-step(vec4(.97*white),max(a,b)));"+
-        "vec4 delta=(.5*noiseMix)*w*d;a+=delta;b-=delta;}"+
-        "vec4 rowNR(vec4 v){vec4 u=v.zwxy;pairNR(v,u);return v;}"+
-        "vec4 rawCell(ivec2 xy,out ivec2 p){p=xy*2;"+
-        "vec4 t=vec4(0.);if(nativeCrop==2){ivec2 cells=textureSize(mosaic,0)/2;ivec2 dest=ivec2(width,height);float scale=min(float(cells.x)/float(width),float(cells.y)/float(height));p=2*ivec2(floor((vec2(cells)-vec2(dest)*scale)*.5+(vec2(xy)+.5)*scale));}"+
-        "t=vec4(texelFetch(mosaic,p,0).r,texelFetch(mosaic,p+ivec2(1,0),0).r,texelFetch(mosaic,p+ivec2(0,1),0).r,texelFetch(mosaic,p+ivec2(1,1),0).r);"+
-        "return t;}"+
+        "vec3 result=clamp(vec3(lookupCurve(v.r),lookupCurve(v.g),lookupCurve(v.b)),0.,1.);if(bake==1){vec3 coord=(clamp((result-lutMin)/(lutMax-lutMin),0.,1.)*(lutSize-1.)+.5)/lutSize;result=mix(result,texture(bakedLut,coord).rgb,lutAmount);}return result;}"+
+        "vec4 rawCell(ivec2 xy,out ivec2 p){p=xy*2;if(nativeCrop==2 || cropZoom>1.){"+
+        "vec2 cells=vec2(textureSize(mosaic,0)/2),dest=vec2(width,height);float scale=min(cells.x/dest.x,cells.y/dest.y);"+
+        "if(nativeCrop==1)scale=.5;vec2 rel=(vec2(xy)+.5-dest*.5)*scale;vec2 halfSize=dest*.5*scale;"+
+        "vec3 shift=correction+scanDelta*(rel.y/cells.y);vec2 extra=(vec2(-rel.y,rel.x)*shift.z+.5*shift.xy);"+
+        "vec2 room=halfSize*(1.-1./cropZoom);vec2 uv=cells*.5+rel/cropZoom+clamp(extra,-room,room)-.5;"+
+        "ivec2 lo=2*ivec2(floor(uv));p=2*ivec2(floor(uv+.5));"+
+        "vec2 f=fract(uv);return mix(mix(cell(lo),cell(lo+ivec2(2,0)),f.x),mix(cell(lo+ivec2(0,2)),cell(lo+ivec2(2)),f.x),f.y);}return cell(p);}"+
         "uint pack10(vec2 x){uvec2 u=uvec2(clamp(round(x),0.,1023.));return (u.x<<6)|(u.y<<22);}"+
         "float lum(vec3 c){return dot(c,out709==1?vec3(.2126,.7152,.0722):vec3(.2627,.678,.0593));}"+
         "void main(){ivec2 q=ivec2(gl_GlobalInvocationID.xy)*2;if(q.x>=width||q.y>=height)return;"+
-        "sensorFlag=0.;vec3 a,b,c,d;if(nativeCrop==1){ivec2 p=q+(textureSize(mosaic,0)-ivec2(width,height))/2;"+
+        "sensorFlag=0.;vec3 a,b,c,d;if(nativeCrop==1 && cropZoom<=1.){ivec2 p=q+(textureSize(mosaic,0)-ivec2(width,height))/2;"+
         "vec4 r0=lineAt(p-ivec2(0,1)),r1=lineAt(p),r2=lineAt(p+ivec2(0,1)),r3=lineAt(p+ivec2(0,2));"+
-        "if(noiseMix>0.){r0=rowNR(r0);r1=rowNR(r1);r2=rowNR(r2);r3=rowNR(r3);pairNR(r0,r2);pairNR(r1,r3);}"+
         "vec4 odd=(r0+r2)*.5,even=(r1+r3)*.5;"+
         "a=develop(p,leftPair(r1,odd));b=develop(p+ivec2(1,0),rightPair(r1,odd));"+
         "c=develop(p+ivec2(0,1),leftPair(even,r2));d=develop(p+ivec2(1,1),rightPair(even,r2));}"+
         "else{ivec2 p0,p1,p2,p3;vec4 x=rawCell(q,p0),y=rawCell(q+ivec2(1,0),p1),z=rawCell(q+ivec2(0,1),p2),w=rawCell(q+ivec2(1,1),p3);"+
-        "if(noiseMix>0.){pairNR(x,y);pairNR(z,w);pairNR(x,z);pairNR(y,w);}"+
         "a=develop(p0,x);b=develop(p1,y);c=develop(p2,z);d=develop(p3,w);}"+
         "if(sharpen>0.){vec3 avg=(a+b+c+d)*.25;vec3 k=vec3(.2126,.7152,.0722)*sharpen;a+=dot(a-avg,k);b+=dot(b-avg,k);c+=dot(c-avg,k);d+=dot(d-avg,k);}"+
-        "if((q.x%4)==0 && (q.y%4)==0 && q.x/4<width/4 && q.y/4<height/4)monitorPixels[(q.y/4)*(width/4)+q.x/4]=packUnorm4x8(vec4(a,sensorFlag));"+
+        "if(writePreview==1 && (q.x%4)==0 && (q.y%4)==0 && q.x/4<width/4 && q.y/4<height/4){int pos=(q.y/4)*(width/4)+q.x/4;if(fpPreview==1){monitorPixels[2*pos]=packHalf2x16(a.rg);monitorPixels[2*pos+1]=packHalf2x16(vec2(a.b,sensorFlag));}else monitorPixels[pos]=packUnorm4x8(vec4(a,sensorFlag));}"+
         "vec3 m=.25*(a+b+c+d);vec2 uv=(m.br-lum(m))/(out709==1?vec2(1.8556,1.5748):vec2(1.8814,1.4746));"+
         "int offset=q.y*(stride/2)+q.x/2;float scale=(outCurve>0&&outCurve<4)?876.:1023.;float low=(outCurve>0&&outCurve<4)?64.:0.;"+
         "dst[offset]=pack10(low+scale*vec2(lum(a),lum(b)));dst[offset+stride/2]=pack10(low+scale*vec2(lum(c),lum(d)));"+
@@ -256,7 +325,7 @@ final class RawEncoder implements AutoCloseable {
     }
     int denoise;
     int directHeight,keyFrames,gamut,stops,sharpness,shadingTexture;
-    boolean recover;
+    int recover;
     private float[] shadingData;
     private java.nio.FloatBuffer shadingBuffer;
     private int mapCols,mapRows;
@@ -314,6 +383,77 @@ final class RawEncoder implements AutoCloseable {
         // Blackmagic Wide Gamut · linear BT.709 to D65 destination, column major
         {0.654903576f,0.048887847f,0.035554473f,0.268679747f,0.791984738f,0.162392376f,0.076416677f,0.159127415f,0.802053151f}
     };
+    int tableSize;
+    private MotionCrop motion;
+    private GpuPreview displayView;
+    private int pan,horizon,priority,orientation,history,previousIso;
+    private boolean stabilize,rolling,strictShared;
+    private float smoothing,strength,margin,near,breathing,focalScale,temporal,previousZoom;
+    private float exposureGain=1;
+    private long previousFrame,previousExposure;
+    private final float[] movement=new float[6];
+    void processing(Controls controls,MotionCrop crop,GpuPreview view){
+        motion=crop;displayView=view;
+        wantFp=controls.get(103)==1;
+        tableSize=controls.get(89);stabilize=controls.get(90)==1;
+        strength=controls.get(91)*.01f;margin=stabilize?controls.get(92)*.01f:0;
+        smoothing=controls.get(93)*.001f;pan=controls.get(94);rolling=controls.get(95)==1;
+        temporal=controls.get(96)*.01f;
+        exposureGain=controls.get(97)/800f*controls.get(98)/18f;
+        breathing=controls.get(99)*.01f;horizon=controls.get(100);
+        priority=controls.get(101);strictShared=controls.get(102)==2;
+    }
+    private void motionUniforms(TotalCaptureResult meta,long ts){
+        if(motion==null)return;
+        Long exposure=meta.get(CaptureResult.SENSOR_EXPOSURE_TIME),skew=meta.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+        Integer gain=meta.get(CaptureResult.SENSOR_SENSITIVITY);
+        Float focus=meta.get(CaptureResult.LENS_FOCUS_DISTANCE),mm=meta.get(CaptureResult.LENS_FOCAL_LENGTH);
+        float zoom=motion.zoom/(1-margin);
+        if(near>0 && focus!=null)zoom*=1+breathing*Math.max(0,Math.min(1,focus/near));
+        displayView.logCrop=zoom;
+        long ns=exposure==null?0:exposure;
+        if(stabilize){
+            long scan=skew==null?0:Math.max(0,Math.min(100000000L,skew));
+            motion.sample(ts+ns/2+scan/2,smoothing,pan,movement);
+            float focal=mm==null?width:mm*focalScale;
+            float roll=displayView.tilt==90?0:(float)Math.toRadians(displayView.tilt)*(horizon==2?1:horizon==1?.35f:0);
+            for(int i=0;i<2;i++){
+                float x=movement[i*3],y=movement[i*3+1];
+                float u=orientation==90?x:orientation==270?-x:orientation==180?-y:y;
+                float v=orientation==90?-y:orientation==270?y:orientation==180?-x:x;
+                float scale=i==0?strength:rolling?scan*1e-9f:0;
+                glUniform3f(loc(i==0?"correction":"scanDelta"),u*focal*scale,-v*focal*scale,movement[i*3+2]*scale+(i==0?roll:0));
+            }
+        }
+        glUniform1f(loc("cropZoom"),zoom);
+        if(history!=0){
+            int iso=gain==null?0:gain;
+            boolean stable=previousFrame>0 && ts>previousFrame && ts-previousFrame<1500000000L/rate &&
+                iso==previousIso && ns==previousExposure && zoom==previousZoom && jobs.size()<2;
+            glUniform1f(loc("temporal"),stable?temporal:0);
+            int old=texture;texture=history;history=old;
+            glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,history);
+            glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);
+            previousFrame=ts;previousIso=iso;previousExposure=ns;previousZoom=zoom;
+        }
+    }
+    private static native boolean curveTable(int curve,java.nio.ByteBuffer buffer);
+    private void installCurve(int curve){
+        glUniform1i(loc("curveMap"),5);
+        glUniform1i(loc("tableEnd"),0);
+        if(tableSize==0)return;
+        java.nio.ByteBuffer points=java.nio.ByteBuffer.allocateDirect(tableSize*4);
+        if(!curveTable(curve,points))return;
+        int[] id=new int[1];glGenTextures(1,id,0);
+        glActiveTexture(GL_TEXTURE5);glBindTexture(GL_TEXTURE_2D,id[0]);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_R32F,256,tableSize/256,0,GL_RED,GL_FLOAT,points);
+        if(glGetError()==GL_NO_ERROR)glUniform1i(loc("tableEnd"),tableSize-1);
+        else Log.w("TurtleCam","Curve texture rejected, using analytic transfer");
+        glActiveTexture(GL_TEXTURE0);
+    }
     void start(FileDescriptor fd,CameraCharacteristics c,int w,int h,int fps,int mbps,int curve,int rotation,boolean rec709,int tint,int bitrateMode,int quality,int baked)throws Exception{
         bakedSpace=baked;
         int tag=bakedSpace<0?curve:bakedSpace;
@@ -392,6 +532,7 @@ final class RawEncoder implements AutoCloseable {
                 while(glGetError()!=GL_NO_ERROR){}
             }
         }
+        if(!previewOnly && strictShared && shared==null)throw new IOException("Shared P010 unavailable · choose Auto or Portable");
         if(!previewOnly && shared==null){
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010);
             codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
@@ -404,21 +545,19 @@ final class RawEncoder implements AutoCloseable {
         String source=FRAG.replace("nativeCrop==",sampling+"==")
             .replace("noiseMix>0.",denoise==0?"false":"true")
             .replace("sharpen>0.",sharpness==0?"false":"true")
-            .replace("recover==1",recover?"true":"false")
+            .replace("recover==",recover+"==")
             .replace("bake==1",bakedSpace<0?"false":"true")
             .replace("t[cfa", "t["+cfa);
         if(allowShared || directHeight!=0)source=source.replace("hdr==",curve+"==");
-        if(sampling==1 && w-width>=4 && h-height>=4)
-            source=source.replace("clamp(p,p&ivec2(1),hi-((hi-p)&ivec2(1)))","p");
+        if(temporal==0)source=source.replace("temporal>0.","false");
         if(sampling!=0){
             int used=sampling==1?height:(int)Math.ceil(Math.min(h,(double)w*height/width));
             // Include the demosaic halo. Keep the full texture for shading coordinates.
-            skipRows=Math.max(0,((h-used)/2-2)&~1);
+            skipRows=Math.max(0,((h-used)/2-8)&~1);
         }
-        glAttachShader(program,shader(GL_COMPUTE_SHADER,source));
-        glLinkProgram(program);glGetProgramiv(program,GL_LINK_STATUS,tmp,0);
-        require(tmp[0]!=0,glGetProgramInfoLog(program));
+        loadProgram(source);
         glUseProgram(program);
+        glUniform1i(loc("writePreview"),1);
         glUniform1i(loc("mosaic"),0);glUniform1i(loc("bakedLut"),1);glUniform1i(loc("bake"),0);
         require(directHeight==0 || (w>=width && h>=height && (w-width)%4==0 && (h-height)%4==0),"Unsupported sensor crop");
         MediaFormat format=previewOnly?null:codec.getInputFormat();
@@ -436,7 +575,7 @@ final class RawEncoder implements AutoCloseable {
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,tmp[0]);outputBuffer=tmp[0];
         glGenBuffers(1,tmp,0);monitorBuffer=tmp[0];
         glBindBuffer(GL_SHADER_STORAGE_BUFFER,monitorBuffer);
-        glBufferData(GL_SHADER_STORAGE_BUFFER,(width/4)*(height/4)*4,null,GL_STREAM_READ);
+        glBufferData(GL_SHADER_STORAGE_BUFFER,(width/4)*(height/4)*(wantFp?8:4),null,GL_STREAM_READ);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,monitorBuffer);
         spareOutput=!previewOnly && shared==null?allocateOutput(bytes):outputBuffer;
         // A third output lets the copy-only path overlap the large 4K CPU transfer
@@ -450,16 +589,33 @@ final class RawEncoder implements AutoCloseable {
                     task.run();
                 },"P010Feed"));
         }
-        spareMonitor=allocateOutput(width/4*(height/4)*4);
+        spareMonitor=allocateOutput(width/4*(height/4)*(wantFp?8:4));
         glBindBuffer(GL_SHADER_STORAGE_BUFFER,outputBuffer);
         glUniform1i(loc("nativeCrop"),directHeight==720 || directHeight==1080?2:directHeight>0?1:0);glUniform1i(loc("height"),height);glUniform1i(loc("cfa"),cfa);
         glUniform1i(loc("hdr"),curve);
+        installCurve(curve);
         glUniformMatrix3fv(loc("destination"),1,false,GAMUTS[rec709?1:gamut],0);
         glUniform1i(loc("shading"),2);
-        glUniform1i(loc("recover"),recover?1:0);
+        glUniform1i(loc("recover"),recover);
         glUniform1f(loc("noiseMix"),denoise*.0085f);
         glUniform1f(loc("sharpen"),sharpness*.12f);
-        glUniform1f(loc("exposureScale"),1<<stops);
+        glUniform1f(loc("exposureScale"),(1<<stops)*exposureGain);
+        glUniform1f(loc("cropZoom"),1);
+        glUniform1i(loc("prior"),4);
+        Float closest=c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        near=closest==null?0:closest;
+        orientation=c.get(CameraCharacteristics.SENSOR_ORIENTATION);
+        android.util.SizeF physical=c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+        focalScale=physical==null || physical.getWidth()<=0?0:w/physical.getWidth();
+        if(temporal>0){
+            glGenTextures(1,tmp,0);history=tmp[0];
+            glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,history);
+            glTexStorage2D(GL_TEXTURE_2D,1,GL_R16UI,w,h);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+            if(glGetError()!=GL_NO_ERROR)throw new IOException("Temporal history unavailable · disable temporal NR");
+            glActiveTexture(GL_TEXTURE0);
+        }
         glUniform1i(loc("out709"),(bakedSpace<0?rec709:bakedSpace==3)?1:0);glUniform1i(loc("outCurve"),tag);
         glUniform1f(loc("white"),white);
         glUniform4f(loc("pedestal"),black[0],black[1],black[2],black[3]);
@@ -502,7 +658,7 @@ final class RawEncoder implements AutoCloseable {
             require(data!=null,"Test readback");
             try{
                 data.order(java.nio.ByteOrder.nativeOrder());
-                int[][] vectors={{95,420,610},{64,653,940},{64,562,723},{64,422,940},{0,184,1023},{95,400,584},{154,500,711},{75,423,568},{0,344,526},{95,285,437},{0,472,1023},{0,469,1023},{0,501,1023},{128,433,613},{94,341,505},{95,470,721},{95,400,581},{145,413,566},{128,351,594},{95,392,543},{0,529,1023}};
+                int[][] vectors={{95,420,610},{64,653,940},{64,562,723},{64,422,940},{0,184,1023},{95,400,584},{154,500,711},{75,423,568},{0,344,526},{95,285,437},{0,472,1023},{0,469,1023},{0,501,1023},{128,433,613},{94,341,505},{95,470,721},{95,400,581},{145,413,566},{128,351,594},{95,392,543},{0,529,1023},{0,423,568}};
                 int[] expected=vectors[curve];
                 int[] code=new int[3];
                 for(int i=0;i<3;i++){
@@ -607,6 +763,7 @@ final class RawEncoder implements AutoCloseable {
         process(image,meta,image.getTimestamp());
     }
     private void process(Image image,TotalCaptureResult meta,long sensorNs)throws Exception{
+        motionUniforms(meta,sensorNs);
         updateShading(meta);
         float[] levels=meta.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
         Integer maximum=meta.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL);
@@ -617,7 +774,13 @@ final class RawEncoder implements AutoCloseable {
         ColorSpaceTransform transform=meta.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
         require(gains!=null && transform!=null,"Missing sensor colour coefficients");
         for(int i=0;i<9;i++)matrix[i]=transform.getElement(i/3,i%3).floatValue();
-        glUniformMatrix3fv(loc("ccm"),1,false,matrix,0);
+        if(lensMatrix!=null){
+            for(int i=0;i<9;i++){
+                int j=i%3,k=i/3*3;
+                calibrated[i]=lensMatrix[j]*matrix[k]+lensMatrix[j+3]*matrix[k+1]+lensMatrix[j+6]*matrix[k+2];
+            }
+        }
+        glUniformMatrix3fv(loc("ccm"),1,false,lensMatrix==null?matrix:calibrated,0);
         float a=gains.getGreenEven()*greenScale,b=gains.getGreenOdd()*greenScale;
         glUniform4f(loc("gain"),gains.getRed(),cfa<2?a:b,cfa<2?b:a,gains.getBlue());
         Image.Plane plane=image.getPlanes()[0];
@@ -632,12 +795,19 @@ final class RawEncoder implements AutoCloseable {
         image.close();
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,spareOutput);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER,1,spareMonitor);
+        if(jobs.size()>=2){cadence=3;recoverAfter=sensorNs+2000000000L;}
+        else if(sensorNs>recoverAfter)cadence=1;
+        boolean renderPreview=codec==null || (monitor!=null && monitor.visibleForMonitor() && sensorNs>=nextPreviewNs);
+        if(renderPreview)nextPreviewNs=sensorNs+(priority==1?0:priority==2?64000000L:priority==3?198000000L:60000000L*cadence);
+        boolean floatOutput=wantFp && monitor!=null && monitor.clean && monitor.allowFloat();
+        glUniform1i(loc("fpPreview"),floatOutput?1:0);
+        glUniform1i(loc("writePreview"),renderPreview?1:0);
         glDispatchCompute((width+15)/16,(height+15)/16,1);
         glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT|GL_SHADER_STORAGE_BARRIER_BIT);
         if(codec==null){
             require(glGetError()==GL_NO_ERROR,"Preview dispatch failed");
             monitorBuffer=spareMonitor;
-            updateMonitor();
+            monitorFp=floatOutput;monitorReady=true;updateMonitor();
             return;
         }
         if(shared!=null){
@@ -650,6 +820,7 @@ final class RawEncoder implements AutoCloseable {
                 if(state==GL_ALREADY_SIGNALED || state==GL_CONDITION_SATISFIED)updateMonitor();
                 glDeleteSync(monitorFence);
             }
+            monitorFp=floatOutput;monitorReady=renderPreview;
             monitorFence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
             int next=monitorBuffer;monitorBuffer=spareMonitor;spareMonitor=next;
             return;
@@ -661,6 +832,7 @@ final class RawEncoder implements AutoCloseable {
         outputBuffer=spareOutput;spareOutput=swap;
         swap=monitorBuffer;
         monitorBuffer=spareMonitor;spareMonitor=swap;
+        monitorFp=floatOutput;monitorReady=renderPreview;
         queuedTimestamp=sensorNs;
     }
     private void sendPending()throws Exception{
@@ -718,7 +890,7 @@ final class RawEncoder implements AutoCloseable {
     private void drain(boolean eos)throws Exception{
         long deadline=android.os.SystemClock.elapsedRealtime()+5000;
         while(true){
-            if(!eos && abort)return;
+            if(abort)return;
             int index=codec.dequeueOutputBuffer(info,eos?10000:4000);
             if(index==MediaCodec.INFO_TRY_AGAIN_LATER){
                 if(!eos)return;
@@ -757,13 +929,14 @@ final class RawEncoder implements AutoCloseable {
     private void joinWorkers()throws InterruptedException{
         if(gpu==null)return;
         ending=true;
-        gpu.join(5000);
-        muxWorker.join(6000);
+        long until=android.os.SystemClock.elapsedRealtime()+10000;
+        gpu.join(6000);
+        muxWorker.join(Math.max(1,until-android.os.SystemClock.elapsedRealtime()));
         if(gpu.isAlive() || muxWorker.isAlive()){
             abort=true;
             error.compareAndSet(null,new IOException("HEVC worker timeout"));
-            codec.stop();
-            gpu.join();muxWorker.join();
+            gpu.interrupt();muxWorker.interrupt();
+            return;
         }
         gpu=null;
         Job job;
@@ -779,11 +952,20 @@ final class RawEncoder implements AutoCloseable {
         Log.i("TurtleCam","HEVC finalized frames="+frames+" expected="+expected+" queuePeak="+peakQueue);
         return frames==expected;
     }
+    boolean busy(){return gpu!=null && (gpu.isAlive() || muxWorker.isAlive());}
     public void close(){
+        if(abort && busy()){
+            new Thread(()->{
+                while(busy())android.os.SystemClock.sleep(200);
+                close();
+            },"Deferred HEVC cleanup").start();
+            return;
+        }
         try{joinWorkers();}catch(InterruptedException e){Thread.currentThread().interrupt();}
+        if(busy()){abort=true;close();return;}
         if(shared!=null){shared.close();shared=null;}
         if(feeder!=null)feeder.shutdown();
-        if(monitor!=null){monitor.resetMonitor();monitor=null;}
+        if(monitor!=null){if(idleEpoch<0)monitor.resetMonitor();monitor=null;}
         if(audio!=null)audio.close();
         if(display!=null && display!=EGL_NO_DISPLAY){
             eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);

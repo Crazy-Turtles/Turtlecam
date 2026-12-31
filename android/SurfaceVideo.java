@@ -16,7 +16,7 @@ final class SurfaceVideo implements AutoCloseable {
     private volatile SyncAudio audio;
     private Surface input;
     private final MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
-    private int video=-1,fps,angle,kbps,gain;
+    private int video=-1,playback,fps,angle,kbps,gain;
     private long maxGapUs,missed;
     private long first=-1,last,origin,bytes,limit,frames;
     private boolean convert25,interval,requested,started;
@@ -28,7 +28,7 @@ final class SurfaceVideo implements AutoCloseable {
     int drops(){return (int)missed;}
     int seconds(){return (int)(Math.max(0,last)/1000000L);}
     void prepare(Controls controls,int width,int rotation,FileDescriptor fd,boolean mic,long max,Next rotate)throws Exception{
-        fps=controls.get(11);convert25=fps==25 && controls.convert25;
+        playback=controls.playback();fps=controls.get(11);convert25=fps==25 && controls.convert25;
         angle=rotation;
         limit=max;
         next=rotate;
@@ -102,6 +102,8 @@ final class SurfaceVideo implements AutoCloseable {
             maxGapUs=Math.max(maxGapUs,pts-last);
             missed+=Math.max(0,Math.round((pts-last)*fps/1e6)-1);
         }
+        long originalPts=pts;
+        if(playback!=0)pts=Math.round(pts*(double)fps/playback);
         if(audio!=null)audio.pump(first*1000,(first+pts)*1000,false);
         if(requested && (info.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0){
             finishPart();
@@ -113,7 +115,7 @@ final class SurfaceVideo implements AutoCloseable {
         mux.writeSampleData(video,data,info);
         frames++;
         bytes+=info.size;
-        last=pts;
+        last=originalPts;
         if(!requested && bytes>=limit-Math.min(limit/4,128L<<20)){
             android.os.Bundle sync=new android.os.Bundle();
             sync.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);

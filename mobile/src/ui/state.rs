@@ -3,6 +3,7 @@ use super::settings::name;
 pub struct Snapshot {
     pub tilt: i32,
     pub level_on: bool,
+    pub source_status: i32,
     pub output_preview: bool,
     pub convert25: bool,
     pub countdown: i32,
@@ -15,7 +16,7 @@ pub struct Snapshot {
     pub battery: i32,
     pub heat: Option<i32>,
     pub check: i32,
-    pub v: [i32; 86],
+    pub v: [i32; 104],
     pub options: Vec<Vec<i32>>,
     pub status: u32,
     pub iso: i32,
@@ -75,6 +76,7 @@ impl Snapshot {
         let mut s = Self {
             tilt: 90,
             level_on: false,
+            source_status: 0,
             output_preview: false,
             convert25: false,
             countdown: 0,
@@ -87,8 +89,8 @@ impl Snapshot {
             battery: -1,
             heat: None,
             check: 0,
-            v: [0; 86],
-            options: vec![vec![]; 86],
+            v: [0; 104],
+            options: vec![vec![]; 104],
             status,
             iso,
             us,
@@ -123,6 +125,7 @@ impl Snapshot {
                     s.level_on = val == 1;
                     s.tilt = n.next().unwrap_or(90);
                 }
+                -16 => s.source_status = val,
                 -14 => s.output_preview = val == 1,
                 -12 => s.recommended = val == 1,
                 -11 => s.countdown = val,
@@ -156,7 +159,7 @@ impl Snapshot {
                         format!("{side} {}", -key - 99)
                     });
                 }
-                0..=85 => {
+                0..=103 => {
                     s.v[key as usize] = val;
                     s.options[key as usize] = n.collect();
                 }
@@ -217,6 +220,7 @@ impl Snapshot {
             1 => v.to_string(),
             2 if self.v[32] == 1 => format!("{:.1}°", v as f64 * self.v[11] as f64 * 0.00036),
             2 => format!("1/{:.0}", 1e6 / v as f64),
+            22 if v == self.v[22] && self.v[72]==5 => format!("{:.2}× crop", self.zoom.0 as f32 / 1000.),
             22 if v == self.v[22] && matches!(self.v[72], 0 | 3) => format!("{:.2}×", self.zoom.0 as f32 / 1000.),
             38 => self
                 .lenses

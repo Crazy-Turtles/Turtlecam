@@ -6,6 +6,11 @@ public final class ProfileTest {
         require(Profile.snapAngle(0,359)==0 && Profile.snapAngle(0,59)==0);
         require(Profile.snapAngle(0,60)==90 && Profile.snapAngle(270,330)==0);
         require(Profile.snapAngle(180,240)==270 && Profile.snapAngle(90,150)==180);
+        require(!Profile.sustained(999,1,24) && !Profile.sustained(995,5,24));
+        require(Profile.sustained(990,10,24) && !Profile.sustained(210,5,24));
+        require(!Profile.sustained(216,0,24) && Profile.sustained(214,2,24));
+        require(Profile.lowerRaw(false,false,false)==1 && Profile.lowerRaw(false,true,false)==-1);
+        require(Profile.lowerRaw(true,true,false)==2 && Profile.lowerRaw(true,true,true)==-1);
         require(!Profile.excessiveDrops(199,1) && Profile.excessiveDrops(198,1));
         require(Profile.autoShutter(25,1,5000000L,800,100,3200,1000,33333333)==20000000L);
         require(Profile.autoShutter(25,0,5000000L,100,100,3200,1000,33333333)==5000000L);
@@ -31,12 +36,12 @@ public final class ProfileTest {
             require(Profile.output(Profile.LOG,0,i)==i+2);
             require(Profile.suggested(i)==new int[]{6,1,8,1}[i-9]);
         }
-        require(Profile.CURVE.length==21 && Profile.GAMUT.length==14);
+        require(Profile.CURVE.length==22 && Profile.GAMUT.length==14);
         require(Profile.suffix(0,9).equals("_SLog3_SGamut3.mp4"));
         require(Profile.suffix(0,2).equals("_SLog3_SGamut3Cine.mp4"));
         require(Profile.suffix(5,Profile.suggested(5)).equals("_LogC3_AWG3.mp4"));
         for(int i=13;i<Profile.CURVE.length;i++){
-            require(Profile.suggested(i)==new int[]{10,11,0,0,12,12,13,7}[i-13]);
+            require(Profile.suggested(i)==new int[]{10,11,0,0,12,12,13,7,4}[i-13]);
             require(Profile.output(Profile.LOG,0,i)==i+2);
         }
         long prior=-1;

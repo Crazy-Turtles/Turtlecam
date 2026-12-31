@@ -132,7 +132,15 @@ public final class JoinService extends IntentService {
         if(Environment.getExternalStorageDirectory().getUsableSpace()<reserve+size+(64L<<20))
             throw new IOException("Insufficient merge space");
     }
+    private long readNs,writeNs,syncNs;
+    private final java.util.concurrent.atomic.AtomicLong hashNs=new java.util.concurrent.atomic.AtomicLong();
+    private void hash(Track track,ByteBuffer packet){
+        long t=System.nanoTime();
+        track.digest.update(packet);
+        hashNs.addAndGet(System.nanoTime()-t);
+    }
     private void join(Intent job)throws Exception{
+        readNs=writeNs=syncNs=0;hashNs.set(0);
         ArrayList<Uri> parts=job.getParcelableArrayListExtra("parts",Uri.class);
         long[] times=job.getLongArrayExtra("times");
         reserve=job.getLongExtra("reserve",0);
@@ -167,7 +175,7 @@ public final class JoinService extends IntentService {
                     }
                     mux.stop();
                 }finally{mux.release();}
-                fd.getFileDescriptor().sync();
+                long syncStart=System.nanoTime();fd.getFileDescriptor().sync();syncNs=System.nanoTime()-syncStart;
             }
             Track[] original=tracks;
             copy(out,null,true,0);
@@ -177,6 +185,7 @@ public final class JoinService extends IntentService {
                     throw new IOException("Incomplete video");
                 if(a.count==0 || a.count!=b.count || Math.abs(a.last-b.last)>1000 ||
                    !Arrays.equals(a.digest.digest(),b.digest.digest()))throw new IOException("Sample verification failed");
+                if(i==0)Log.i("TurtleCam","Join ms read="+readNs/1000000+" write="+writeNs/1000000+" sync="+syncNs/1000000+" hash="+hashNs.get()/1000000);
                 Log.i("TurtleCam","Verified join track="+i+" samples="+a.count+" lastUs="+a.last);
             }
             row.clear();
@@ -238,7 +247,9 @@ public final class JoinService extends IntentService {
                     buffers[slot]=ByteBuffer.allocateDirect(Math.max(1024*1024,(int)size));
                 ByteBuffer buffer=large?ByteBuffer.allocateDirect((int)size):buffers[slot];
                 buffer.clear();
+                long readStart=System.nanoTime();
                 if(reader.readSampleData(buffer,0)!=size)throw new IOException("Short read");
+                readNs+=System.nanoTime()-readStart;
                 buffer.position(0).limit((int)size);
                 // SyncAudio emits continuous AAC-LC blocks, even across muxer rollovers.
                 long pts=mux!=null && i==audio?tracks[i].count*1024000000L/rate:start+reader.getSampleTime();
@@ -247,12 +258,12 @@ public final class JoinService extends IntentService {
                 ByteBuffer packet=buffer.duplicate();
                 if(large || i==audio){
                     if(large && i!=audio)for(int j=0;j<pending.length;j++)await(j);
-                    track.digest.update(packet);
-                }else pending[slot]=hashes.submit(()->track.digest.update(packet));
+                    hash(track,packet);
+                }else pending[slot]=hashes.submit(()->hash(track,packet));
                 if(mux!=null){
                     if(tracks[i].count%128==1)space(0);
                     info.set(0,(int)size,pts,reader.getSampleFlags()&MediaExtractor.SAMPLE_FLAG_SYNC);
-                    mux.writeSampleData(i,buffer,info);
+                    long writeStart=System.nanoTime();mux.writeSampleData(i,buffer,info);writeNs+=System.nanoTime()-writeStart;
                 }
                 reader.advance();
             }

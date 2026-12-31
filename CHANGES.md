@@ -1,5 +1,9 @@
 # TurtleCam changes
 
+## 0.1.8
+
+Unlocked Auto returns to continuous AF after a tap, failed sweep or timeout where supported. Android 13+ checks notification access on launch and offers notification settings if Android suppresses the request. Other changes include camera request and GPU scheduling, RAW shutdown, reserve checks, high-speed Video, playback timing, independent manual axes, focus timing, highlight modes and desktop tools. See [measurements](ROADMAP_RUN.md).
+
 ## 0.1.5
 
 - Match the idle viewfinder and focus coordinates to the selected sensor crop. Add Output / Monitor on the phone and paired controller.

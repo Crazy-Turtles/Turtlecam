@@ -1,5 +1,7 @@
 # TurtleCam UI guide
 
+Key 86 selects silent playback cadence in Video. Zero preserves real time. Key 87 selects eased pull duration in milliseconds, with zero retaining four frames. Key 88 sets the autofocus deadline in milliseconds. Commands 100001 and 200000 release ISO and shutter respectively. Command 100000 releases both. Snapshot row −16 reports Monitor (0), fresh RAW Output (1), delayed (2) or ISP fallback (3).
+
 ## Source map
 
 | Path | Responsibility |
@@ -51,3 +53,8 @@ The activity requests fullSensor while idle and LOCKED in capture phases 2, 3, 4
 Key 76 is a three-choice Direct Log control. Values 0, 50 and 100 mean Off, Low and High. The live audio poll (−16) packs 15-bit left and right amplitudes at bits 0 and 15 and the stereo flag at bit 30. The original snapshot amplitude remains available to older laptop clients.
 
 GPUI must claim TouchDragEvent at Started with prevent_default inside the visible slider bounds. The control tracks the gesture from its initial hit until release or cancellation. Scroll input outside the track stays with the list. Debug UI_CHECK 21 sends GPUI touch events on the ISO track. UI_CHECK 22 simulates an upward swipe in General Settings.
+
+
+## Experimental Direct Log controls
+
+Keys 89–103 cover table sampling, gyro EIS, strength, margin, smoothing, pan, rolling shutter, temporal filtering, EI, grey, breathing crop, horizon, preview cadence, encoder input and precision in that order. Source status 4 indicates an imported EGL image and 5 indicates the FP16 variant. Both are SDR. Commands 6307 and 6308 open the LUT library and lens correction editor. See [current measurements](ROADMAP_RUN.md#second-local-build).

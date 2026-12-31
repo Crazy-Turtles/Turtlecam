@@ -111,7 +111,7 @@ pub fn slider(k: Setting, s: &Snapshot, cx: &mut Context<Deck>) -> Div {
     if let Some(a) = auto {
         if let Some(i) = s.options[key].iter().position(|v| *v == a) {
             let cmd = if key <= 2 {
-                100000
+                if key == 1 {100001} else {200000}
             } else {
                 (key * 100 + i) as i32
             };

@@ -12,12 +12,13 @@ final class Lut {
         matrix[15]=1;
         for(int i=0;i<9;i++)matrix[i/3*4+i%3]=RawEncoder.GAMUTS[gamut][i];
         if(!android.opengl.Matrix.invertM(inverse,0,matrix,0))throw new IOException("Invalid gamut");
-        Lut lut=new Lut(33);lut.name=mode==6?"S-Log3 to Rec.709":"HLG to Rec.709";
+        Lut lut=new Lut(33);lut.name=mode==6?"S-Log3 to Rec.709":mode==8?"LogC3 to Rec.709":"HLG to Rec.709";
         for(int z=0;z<33;z++)for(int y=0;y<33;y++)for(int x=0;x<33;x++){
             double[] v={x/32.,y/32.,z/32.};
             for(int i=0;i<3;i++){
                 double t=v[i],code=t*1023;
                 v[i]=mode==6?(code<171.21029469?(code-95)*.01125/76.21029469:.19*Math.pow(10,(code-420)/261.5)-.01):
+                    mode==8?(t<=.1496582?(t-.092809)/5.367655:(Math.pow(10,(t-.385537)/.247190)-.052272)/5.555556):
                     (t<=.5?t*t/3:(Math.exp((t-.55991073)/.17883277)+.28466892)/12);
             }
             double r=v[0],g=v[1],b=v[2];
@@ -82,6 +83,22 @@ final class Lut {
             android.util.Log.i("TurtleCam","LUT shaper interpolation and incomplete cube checks passed");
         }
     }
+    private float sample(float[] xyz,int c){
+        float result=0;
+        for(int corner=0;corner<8;corner++){
+            float weight=1;
+            int index=0;
+            for(int i=2;i>=0;i--){
+                float u=Math.min(1,Math.max(0,xyz[i]))*(size-1);
+                int a=(int)u;
+                boolean high=(corner&(1<<i))!=0;
+                index=index*size+Math.min(size-1,a+(high?1:0));
+                weight*=high?u-a:1-(u-a);
+            }
+            result+=weight*android.util.Half.toFloat(pixels.getShort(index*8+2*c));
+        }
+        return result;
+    }
     static Lut read(InputStream input)throws IOException{
         byte[] bytes=new byte[16777216];
         int len=0,n;
@@ -130,15 +147,17 @@ final class Lut {
             lut.pixels.putShort(channel(v[0])).putShort(channel(v[1])).putShort(channel(v[2])).putShort(half(1));
         }
         if(one!=null){
-            if(oneCount!=one.length || lut!=null)throw new IOException("Combined shaper not supported");
+            if(oneCount!=one.length || lut!=null && lut.pixels.hasRemaining())throw new IOException("Incomplete shaper");
+            Lut cube=lut;float[] shaped=new float[3];
             lut=new Lut(65);
             for(int z=0;z<65;z++)for(int y=0;y<65;y++)for(int x=0;x<65;x++){
                 int[] coordinate={x,y,z};
                 for(int c=0;c<3;c++){
                     float p=coordinate[c]*(one.length-1)/64f;int a=(int)p,b=Math.min(a+1,one.length-1);
                     float value=one[a][c]+(one[b][c]-one[a][c])*(p-a);
-                    lut.pixels.putShort(half(value));
+                    shaped[c]=value;
                 }
+                for(int c=0;c<3;c++)lut.pixels.putShort(half(cube==null?shaped[c]:cube.sample(shaped,c)));
                 lut.pixels.putShort(half(1));
             }
         }

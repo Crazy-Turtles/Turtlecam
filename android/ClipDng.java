@@ -144,6 +144,63 @@ final class ClipDng {
         header.position(0).limit(external);
         return header;
     }
+    private static int srgb(double v){
+        v=Math.max(0,Math.min(1,v));
+        return (int)Math.round(255*(v<.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055));
+    }
+    // Each output pixel uses the four independent phases in a 2 x 2 Bayer cell.
+    static android.graphics.Bitmap develop(ContentResolver resolver,Uri clip,Uri report,int frame,float ev,float warmth)throws Exception{
+        try(ParcelFileDescriptor file=resolver.openFileDescriptor(clip,"r");
+            BufferedReader rows=new BufferedReader(new InputStreamReader(resolver.openInputStream(report),"UTF-8"))){
+            byte[] prefix=new byte[12];
+            if(android.system.Os.pread(file.getFileDescriptor(),prefix,0,12,0)!=12)throw new IOException("Missing RAW header");
+            ByteBuffer info=ByteBuffer.wrap(prefix).order(ByteOrder.LITTLE_ENDIAN);
+            int w=info.getInt(4),h=info.getInt(8);
+            if(w<=0 || h<=0 || (w|h)%2!=0 || (long)w*h>33554432)throw new IOException("Unsupported mosaic size");
+            ByteBuffer pixels=ByteBuffer.allocateDirect(w*h*2).order(ByteOrder.LITTLE_ENDIAN);
+            rows.readLine();
+            List<String> row=null;
+            for(int n=1;n<=frame;n++){
+                long stamp=nextFrame(file.getFd(),pixels);
+                if(stamp<=0)throw new IOException("Frame unavailable or corrupt");
+                row=columns(rows.readLine());
+                if(Integer.parseInt(row.get(0))!=n || Long.parseLong(row.get(1))!=stamp)throw new IOException("Misaligned metadata");
+            }
+            boolean packed=info.getInt(0)!=0x31305254;
+            new ClipDng().directory(w,h,row,0,packed);
+            int phase=Integer.parseInt(row.get(10));
+            double[] black=numbers(row.get(11),4);
+            double white=Double.parseDouble(row.get(12));
+            if(row.size()>23 && !row.get(22).equals("null") && !row.get(22).isEmpty()){
+                black=numbers(row.get(22),4);
+                if(!row.get(23).equals("null") && !row.get(23).isEmpty())white=Double.parseDouble(row.get(23));
+            }
+            if(packed && white>1023){for(int j=0;j<4;j++)black[j]*=1023/white;white=1023;}
+            double[] gains=new double[4];
+            for(int j=0;j<4;j++)gains[j]=Double.parseDouble(row.get(6+j))*Math.pow(2,ev);
+            gains[0]*=Math.pow(2,warmth);gains[3]*=Math.pow(2,-warmth);
+            if(phase>=2){double swap=gains[1];gains[1]=gains[2];gains[2]=swap;}
+            double[] matrix=numbers(row.get(24),9),b=new double[4];
+            int[] line=new int[w/2];
+            android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(w/2,h/2,android.graphics.Bitmap.Config.ARGB_8888);
+            for(int y=0;y<h;y+=2){
+                for(int x=0;x<w;x+=2){
+                    for(int j=0;j<4;j++){
+                        double sample=pixels.getShort(2*((y+j/2)*w+x+j%2))&65535;
+                        b[j^phase]=Math.max(0,(sample-black[j])/(white-black[j]))*gains[j^phase];
+                    }
+                    double r=b[0],g=(b[1]+b[2])*.5,blue=b[3];
+                    line[x/2]=android.graphics.Color.rgb(srgb(matrix[0]*r+matrix[1]*g+matrix[2]*blue),
+                        srgb(matrix[3]*r+matrix[4]*g+matrix[5]*blue),srgb(matrix[6]*r+matrix[7]*g+matrix[8]*blue));
+                }
+                bitmap.setPixels(line,0,w/2,0,y/2,w/2,1);
+            }
+            int degrees=Integer.parseInt(row.get(15));
+            if(degrees==0)return bitmap;
+            android.graphics.Matrix rotate=new android.graphics.Matrix();rotate.postRotate(degrees);
+            return android.graphics.Bitmap.createBitmap(bitmap,0,0,w/2,h/2,rotate,true);
+        }
+    }
     static int export(ContentResolver resolver,Uri clip,Uri report,long reserve)throws Exception{
         try(ParcelFileDescriptor file=resolver.openFileDescriptor(clip,"r");
             BufferedReader rows=new BufferedReader(new InputStreamReader(resolver.openInputStream(report),"UTF-8"))){

@@ -8,4 +8,8 @@ pub const ITEMS: &[Setting] = &[
     Setting::Detail,
     Setting::Edge,
     Setting::LogTint,
+    Setting::CurveTable,
+    Setting::Temporal,
+    Setting::ExposureIndex,
+    Setting::MiddleGray,
 ];

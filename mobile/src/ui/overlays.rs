@@ -65,6 +65,13 @@ impl Deck {
                     .px_2()
                     .py_1()
                     .text_size(px(SMALL))
+                    .when(s.source_status != 0, |d| d.child(match s.source_status {
+                        1 => "RAW · ¼ SDR 8-bit",
+                        2 => "Output · delayed",
+                        4 => "GPU · ¼ SDR 8-bit",
+                        5 => "GPU · ¼ FP16 → SDR",
+                        _ => "ISP fallback",
+                    }))
                     .child(div().flex().items_center().gap_1().child(timer).child(msg))
                     .child(format!(
                         "~{} min free{}{}",
