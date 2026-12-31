@@ -1,4 +1,17 @@
-[v0.2 preview results and open gates](V020.md)
+# TurtleCam 0.2.0
+
+TurtleCam 0.2.0 for ARM64 Android
+
+- Select **MP4 · Fragmented** for single-file Video and Direct Log recording. On restart, recovery can preserve complete fragments. The unfinished tail may be lost. Segments with automatic join remain the default.
+- Choose **FP16 / Auto HDR** in Direct Log and use Output with HLG or PQ without a monitor LUT. Compatible displays can use 10-bit HDR. Check the HUD for fallback.
+- In Clips, edit an SDR MP4 and choose **Render SDR grade** for frame trimming, exposure, contrast, saturation, optional LUT and AVC or HEVC export. HDR grading is unsupported.
+- Added Direct Log sampling options and optional DCP matrix import for DNG export. DCP look tables are not applied.
+
+On a Xiaomi 22081212UG running Android 15, short fragmented 24 fps clips decoded without estimated missing frames. 4K HLG yielded 246 frames, 4K PQ 241 and 1080p Video 158. A forced stop recovered six fragments containing 144 decodable frames. The HLG clip preceded a display linker fix. The corrected build selected both HDR dataspaces. A synthetic Android grade produced 48 frames in two seconds with neutral chroma and AAC.
+
+These checks cover one device. Display calibration, other chipsets, long takes and a full interruption matrix remain unverified. See V020.md for limits.
+
+[Detailed results](V020.md)
 
 # TurtleCam 0.1.9
 

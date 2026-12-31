@@ -1,6 +1,6 @@
 # TurtleCam remaining work
 
-Start from [v0.1.8 measurements](ROADMAP_RUN.md). The next release is **v0.1.9**. **v0.2** includes all other known work, including the former image-quality and post-production milestones. Leave v0.3 unassigned until later research.
+See [0.2.0 implementation and test evidence](V020.md). The original milestones below remain a checklist for unfinished features and qualification.
 
 The [master roadmap](MASTER_ROADMAP.md) holds the individual checkboxes, implementation steps and tests. This file groups them in delivery order. The 86 IDs cover 42 v0.1.9 tasks, 34 v0.2 tasks and 10 checks repeated for both releases. Some tasks need only validation on specific configurations. Others still need code.
 

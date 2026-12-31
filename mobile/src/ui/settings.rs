@@ -526,7 +526,7 @@ pub fn name(k: usize, v: i32) -> String {
         97 => format!("EI {v}"),
         100 => choice(&["Off","Low","Full"]),
         101 => choice(&["Adaptive","Full","15 fps","5 fps"]),
-        103 => choice(&["8-bit","FP16 · SDR display"]),
+        103 => choice(&["8-bit","FP16 / Auto HDR"]),
         102 => choice(&["Auto","Portable P010","Require GPU sharing"]),
         86 if v == 0 => "Real time".into(),
         86 => format!("{v} fps · silent"),

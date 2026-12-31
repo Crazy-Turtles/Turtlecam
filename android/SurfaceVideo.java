@@ -11,7 +11,7 @@ import java.nio.ByteBuffer;
 final class SurfaceVideo implements AutoCloseable {
     interface Next { FileDescriptor open(long pts)throws Exception; }
     private MediaCodec codec;
-    private MediaMuxer mux;
+    private TakeMux mux;
     private MediaFormat stream;
     private volatile SyncAudio audio;
     private Surface input;
@@ -69,7 +69,7 @@ final class SurfaceVideo implements AutoCloseable {
         }
         if(codec==null)throw new IOException("Unsupported encoder rate control");
 
-        mux=new MediaMuxer(fd,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        mux=new TakeMux(fd,controls.prefs.getBoolean("fragments",false));
         if(mic)audio=new SyncAudio();
     }
     void start()throws Exception{
@@ -107,7 +107,7 @@ final class SurfaceVideo implements AutoCloseable {
         if(audio!=null)audio.pump(first*1000,(first+pts)*1000,false);
         if(requested && (info.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0){
             finishPart();
-            mux=new MediaMuxer(next.open(pts),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            mux=new TakeMux(next.open(pts),false);
             begin(pts);
         }
         info.presentationTimeUs=pts-origin;
@@ -116,7 +116,7 @@ final class SurfaceVideo implements AutoCloseable {
         frames++;
         bytes+=info.size;
         last=originalPts;
-        if(!requested && bytes>=limit-Math.min(limit/4,128L<<20)){
+        if(!mux.fragmented() && !requested && bytes>=limit-Math.min(limit/4,128L<<20)){
             android.os.Bundle sync=new android.os.Bundle();
             sync.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);
             codec.setParameters(sync);

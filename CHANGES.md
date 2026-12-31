@@ -1,5 +1,9 @@
 # TurtleCam changes
 
+## 0.2.0
+
+Single-file fragmented MP4 and restart recovery, HDR Output, SDR grade exports, sampling options and DCP matrices. [Device checks and limits](V020.md).
+
 ## 0.2.0-preview.1
 
 See [features and test limits](V020.md). The stable update channel remains on v0.1.9.

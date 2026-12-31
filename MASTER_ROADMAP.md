@@ -1,5 +1,7 @@
 # TurtleCam master roadmap
 
+[0.2.0 device results](V020.md) cover short fragmented recording, forced-stop recovery, HDR dataspace selection and SDR rendering. Unchecked criteria still require work.
+
 0.1.9 [release evidence](STATUS.md) — partial implementation. 98 short cycles on the corrected build. See remaining acceptance criteria below.
 
 0.1.8 evidence — [signed build, autofocus and sustained Direct Log checks](ROADMAP_RUN.md). Device-specific and untested acceptance items remain open.

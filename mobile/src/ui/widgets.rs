@@ -371,6 +371,7 @@ impl Deck {
                 }
             }
             if p==Panel::Color {
+                if s.v[72]==5 {content=content.child(action(536,"Direct Log resampling",6323,s,cx));}
                 content=if s.v[72]==5 && s.v[76]>0 {
                     content.child(action(533,"Spatial NR channels",6320,s,cx))
                 } else {
@@ -420,6 +421,7 @@ impl Deck {
                             .text_color(rgb(DIM)).child(hint(" · Run a passing preflight first"))
                     });
                     content = content
+                        .child(action(535,if s.fragmented {"MP4 · Fragmented"} else {"MP4 · Segments + join"},6322,s,cx))
                         .child(action(404, "Clip library", 6301, s, cx))
                         .child(action(405, "Presets", 6302, s, cx))
                         .child(action(407, "Capture profile", 6303, s, cx))

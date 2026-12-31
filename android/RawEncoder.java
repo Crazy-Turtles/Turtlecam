@@ -16,7 +16,8 @@ import java.util.concurrent.atomic.AtomicReference;
 // Setup on Capture, then exclusive EGL ownership on RawGPU and mux ownership on RawMux.
 final class RawEncoder implements AutoCloseable {
     private MediaCodec codec;
-    private MediaMuxer mux;
+    private TakeMux mux;
+    private boolean fragments;
     private volatile SyncAudio audio;
     private volatile boolean audioFailed;
     boolean audioFailed(){return audioFailed;}
@@ -54,7 +55,7 @@ final class RawEncoder implements AutoCloseable {
         mux.release();
         mux=null;
         track=-1;
-        mux=new MediaMuxer(segments.next(++part,timestamp),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        mux=new TakeMux(segments.next(++part,timestamp),false);
         mux.setOrientationHint(angle);
         track=mux.addTrack(streamFormat);
         if(audio!=null)audio.reattach(mux,audioKbps,timestamp);
@@ -251,13 +252,18 @@ final class RawEncoder implements AutoCloseable {
         "vec3 rgb=ccm*vec3(b.x,.5*(b.y+b.z),b.w);"+
         "vec3 v=max(destination*rgb*exposureScale,vec3(0.));" +
         "vec3 result=clamp(vec3(lookupCurve(v.r),lookupCurve(v.g),lookupCurve(v.b)),0.,1.);if(bake==1){vec3 coord=(clamp((result-lutMin)/(lutMax-lutMin),0.,1.)*(lutSize-1.)+.5)/lutSize;result=mix(result,texture(bakedLut,coord).rgb,lutAmount);}return result;}"+
+        "vec4 planeAt(vec2 u){ivec2 l=2*ivec2(floor(u));vec2 f=fract(u);return mix(mix(cell(l),cell(l+ivec2(2,0)),f.x),mix(cell(l+ivec2(0,2)),cell(l+ivec2(2)),f.x),f.y);}"+
+        "vec4 cubic(float t){float s=t*t,v=t*s;return vec4(-.5*t+s-.5*v,1.-2.5*s+1.5*v,.5*t+2.*s-1.5*v,-.5*s+.5*v);}"+
         "vec4 rawCell(ivec2 xy,out ivec2 p){p=xy*2;if(nativeCrop==2 || cropZoom>1.){"+
         "vec2 cells=vec2(textureSize(mosaic,0)/2),dest=vec2(width,height);float scale=min(cells.x/dest.x,cells.y/dest.y);"+
         "if(nativeCrop==1)scale=.5;vec2 rel=(vec2(xy)+.5-dest*.5)*scale;vec2 halfSize=dest*.5*scale;"+
         "vec3 shift=correction+scanDelta*(rel.y/cells.y);vec2 extra=(vec2(-rel.y,rel.x)*shift.z+.5*shift.xy);"+
         "vec2 room=halfSize*(1.-1./cropZoom);vec2 uv=cells*.5+rel/cropZoom+clamp(extra,-room,room)-.5;"+
         "ivec2 lo=2*ivec2(floor(uv));p=2*ivec2(floor(uv+.5));"+
-        "vec2 f=fract(uv);return mix(mix(cell(lo),cell(lo+ivec2(2,0)),f.x),mix(cell(lo+ivec2(0,2)),cell(lo+ivec2(2)),f.x),f.y);}return cell(p);}"+
+        "if(QUALITY==1 && scale>cropZoom){float d=.25*scale/cropZoom;return .25*(planeAt(uv+vec2(d,d))+planeAt(uv-vec2(d,d))+planeAt(uv+vec2(d,-d))+planeAt(uv+vec2(-d,d)));}"+
+        "if(QUALITY==2){vec4 a=cubic(fract(uv.x)),b=cubic(fract(uv.y)),sum=vec4(0.);"+
+        "for(int y=0;y<4;y++)for(int x=0;x<4;x++)sum+=a[x]*b[y]*cell(lo+2*ivec2(x-1,y-1));return clamp(sum,vec4(0.),vec4(white));}"+
+        "return planeAt(uv);}return cell(p);}"+
         "uint pack10(vec2 x){uvec2 u=uvec2(clamp(round(x),0.,1023.));return (u.x<<6)|(u.y<<22);}"+
         "float lum(vec3 c){return dot(c,out709==1?vec3(.2126,.7152,.0722):vec3(.2627,.678,.0593));}"+
         "void main(){ivec2 q=ivec2(gl_GlobalInvocationID.xy)*2;if(q.x>=width||q.y>=height)return;"+
@@ -327,7 +333,7 @@ final class RawEncoder implements AutoCloseable {
     static int outputHeight(int choice,int sensorHeight){
         return choice==1?sensorHeight:choice==0?sensorHeight/2:choice;
     }
-    int denoise;
+    int denoise,qualityMode;
     private float greenNoise=1,rbNoise=1,shadowNoise=1,edgeLimit=1;
     int directHeight,keyFrames,gamut,stops,sharpness,shadingTexture;
     int recover;
@@ -398,7 +404,8 @@ final class RawEncoder implements AutoCloseable {
     private long previousFrame,previousExposure;
     private final float[] movement=new float[6];
     void processing(Controls controls,MotionCrop crop,GpuPreview view){
-        motion=crop;displayView=view;
+        motion=crop;displayView=view;fragments=controls.prefs.getBoolean("fragments",false);
+        qualityMode=controls.prefs.getInt("samplingQuality",0);
         greenNoise=controls.prefs.getInt("nr.green",100)*.01f;
         rbNoise=controls.prefs.getInt("nr.rb",100)*.01f;
         shadowNoise=controls.prefs.getInt("nr.shadow",100)*.01f;
@@ -498,7 +505,7 @@ final class RawEncoder implements AutoCloseable {
                 f.setInteger(MediaFormat.KEY_QUALITY,range.getLower()+(range.getUpper()-range.getLower())*quality/2);
             }
 
-            mux=new MediaMuxer(fd,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            mux=new TakeMux(fd,fragments);
             angle=rotation;
             mux.setOrientationHint(rotation);
         }
@@ -552,7 +559,7 @@ final class RawEncoder implements AutoCloseable {
         // Fix take-invariant branches at compile time. Uniform-only switching across
         // all 21 curves leaves some mobile drivers with a very large inner loop.
         int sampling=directHeight==720 || directHeight==1080?2:directHeight>0?1:0;
-        String source=FRAG.replace("nativeCrop==",sampling+"==")
+        String source=FRAG.replace("QUALITY",Integer.toString(qualityMode)).replace("nativeCrop==",sampling+"==")
             .replace("noiseMix>0.",denoise==0?"false":"true")
             .replace("sharpen>0.",sharpness==0?"false":"true")
             .replace("recover==",recover+"==")
@@ -920,7 +927,7 @@ final class RawEncoder implements AutoCloseable {
                 try{
                     if(info.size>0 && (info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
                         long timestamp=info.presentationTimeUs;
-                        if(segments!=null && partBytes>=1800L*1024*1024 && (info.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0){
+                        if(!mux.fragmented() && segments!=null && partBytes>=1800L*1024*1024 && (info.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0){
                             pumpAudio(first+timestamp*1000,false);
                             rollover(timestamp);
                         }

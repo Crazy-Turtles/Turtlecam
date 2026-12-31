@@ -51,6 +51,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         if(!clean || !direct)return 0;
         if(!fromRaw || uploadedAt==0)return 3;
         long age=android.os.SystemClock.elapsedRealtime()-uploadedAt;
+        if(age<150 && signalled!=0)return signalled==1?6:7;
         return age<150?(gpuMonitor?(fpMonitor?5:4):1):age<500?2:3;
     }
     boolean hasLiveMonitor(){
@@ -259,12 +260,48 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
     volatile boolean inverted;
     volatile int width=1,height=1;
 
+    volatile int monitorTransfer;
+    private volatile int signalled;
+    private boolean hdrPq,hdrHlg,tenBit;
+    private static native boolean signalDisplay(android.view.Surface surface,int transfer);
+    private boolean supportsTenBit(){
+        android.opengl.EGLDisplay d=android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY);
+        if(!android.opengl.EGL14.eglInitialize(d,null,0,null,0))return false;
+        try{
+            int[] attributes={0x3024,10,0x3023,10,0x3022,10,0x3021,2,0x3033,4,0x3040,64,0x3038};
+            android.opengl.EGLConfig[] configs=new android.opengl.EGLConfig[32];
+            int[] n=new int[1],format=new int[1];
+            if(!android.opengl.EGL14.eglChooseConfig(d,attributes,0,configs,0,configs.length,n,0))return false;
+            for(int i=0;i<n[0];i++)if(android.opengl.EGL14.eglGetConfigAttrib(d,configs[i],0x302e,format,0)
+                    && format[0]==android.graphics.PixelFormat.RGBA_1010102)return true;
+            return false;
+        }finally{android.opengl.EGL14.eglTerminate(d);}
+    }
+    private void displaySpace(boolean plain){
+        if(!tenBit)return;
+        int requested=plain && fpMonitor && gpuMonitor?monitorTransfer:0;
+        if(requested==1 && !hdrHlg || requested==2 && !hdrPq)requested=0;
+        if(requested==signalled)return;
+        NativePreview.load();
+        if(signalDisplay(getHolder().getSurface(),requested)){
+            signalled=requested;
+            Log.i("TurtleCam","Output dataspace "+requested);
+        }else if(signalDisplay(getHolder().getSurface(),0))signalled=0;
+    }
     GpuPreview(Capture host){
         super(host);
         this.host=host;
         quad.put(new float[]{-1,-1,1,-1,-1,1,1,1}).rewind();
         setZOrderOnTop(false);
         setEGLContextClientVersion(3);
+        for(int t:host.getDisplay().getHdrCapabilities().getSupportedHdrTypes()){
+            hdrPq|=t==android.view.Display.HdrCapabilities.HDR_TYPE_HDR10;
+            hdrHlg|=t==android.view.Display.HdrCapabilities.HDR_TYPE_HLG;
+        }
+        if((hdrPq || hdrHlg) && supportsTenBit()){
+            getHolder().setFormat(android.graphics.PixelFormat.RGBA_1010102);
+            setEGLConfigChooser(10,10,10,2,0,0);
+        }
         setRenderer(this);
         setRenderMode(RENDERMODE_WHEN_DIRTY);
     }
@@ -280,7 +317,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         "void main(){gl_Position=vec4(pos,0.,1.);screen=.5+.5*pos;uv=(transform*vec4(.5+.5*pos*flip,0.,1.)).xy;}";
     private static final String FRAGMENT=
         "#extension GL_OES_EGL_image_external : require\n"+
-        "precision mediump float; varying vec2 uv; uniform samplerExternalOES feed;uniform sampler2D logImage;uniform int useLog;"+
+        "precision highp float; varying vec2 uv; uniform samplerExternalOES feed;uniform sampler2D logImage;uniform int useLog;"+
         "uniform vec4 horizon;uniform vec3 bubbleGuide;uniform sampler2D maskTex,lut;uniform int clip;uniform highp float dim;uniform highp vec3 domainMin,domainMax;uniform int mode; uniform vec2 pixel; varying vec2 screen;uniform vec4 tuning;uniform vec4 lines;uniform float lookAmount;"+
         "float y(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}"+
         "vec3 source(vec2 p){return useLog==1?texture2D(logImage,p).rgb:texture2D(feed,p).rgb;}float sampleY(vec2 d){return y(source(uv+d*pixel));}"+
@@ -397,6 +434,11 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         return shader;
     }
     @Override public void onSurfaceCreated(GL10 gl,EGLConfig config){
+        int[] bits=new int[1];
+        glGetIntegerv(GL_RED_BITS,bits,0);
+        tenBit=bits[0]>=10;
+        signalled=0;
+        Log.i("TurtleCam","Preview channel bits="+bits[0]+" HLG="+hdrHlg+" PQ="+hdrPq);
         maskTexture=0;uploaded=null;
         valid=false;
         pending.set(false);
@@ -606,6 +648,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
             glBindFramebuffer(GL_FRAMEBUFFER,0);fitFrame();bindMask();
         }
         if(output)glUniform1i(glGetUniformLocation(program,"clip"),0);
+        displaySpace(useProcessed && !useGrade);
         boolean gradeCustom=output;
         glUniform4f(lines,gradeCustom?0:grid==0?0:grid==1?3:grid==2?2:4,gradeCustom?0:guide==0?0:guide==1?2.39f:guide==2?1.85f:1f,(float)frameW/Math.max(1,frameH),0);
         glUniform2f(step,1f/(useProcessed?monitorWidth:width),1f/(useProcessed?monitorHeight:height));

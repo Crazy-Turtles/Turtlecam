@@ -101,3 +101,14 @@ JNIEXPORT jint JNICALL Java_dev_turtle_cam_GpuPreview_importFrame(JNIEnv *env,jc
     int error=glGetError();
     return error?-error:1;
 }
+
+#include <android/native_window_jni.h>
+#include <android/data_space.h>
+JNIEXPORT jboolean JNICALL Java_dev_turtle_cam_GpuPreview_signalDisplay(JNIEnv *env,jclass type,jobject surface,jint transfer){
+    ANativeWindow *window=ANativeWindow_fromSurface(env,surface);
+    if(!window)return JNI_FALSE;
+    int space=transfer==1?ADATASPACE_BT2020_HLG:transfer==2?ADATASPACE_BT2020_PQ:ADATASPACE_SRGB;
+    int result=ANativeWindow_setBuffersDataSpace(window,space);
+    ANativeWindow_release(window);
+    return result==0;
+}

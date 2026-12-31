@@ -65,6 +65,39 @@ final class ClipDng {
         }
         tag(id,kind,parts);
     }
+    private Map<Integer,double[]> profile;
+    private static Map<Integer,double[]> readProfile(InputStream stream)throws IOException{
+        byte[] data=stream.readNBytes(16777217);
+        if(data.length>16777216 || data.length<10 || data[0]!=data[1] || data[0]!=73 && data[0]!=77)
+            throw new IOException("Invalid DCP header");
+        ByteBuffer b=ByteBuffer.wrap(data).order(data[0]==73?ByteOrder.LITTLE_ENDIAN:ByteOrder.BIG_ENDIAN);
+        int magic=b.getShort(2)&65535,offset=b.getInt(4);
+        if((magic!=42 && magic!=0x4352) || offset<8 || offset>data.length-2)throw new IOException("Invalid DCP directory");
+        int entries=b.getShort(offset)&65535;
+        if(offset+2+12*entries>data.length)throw new IOException("Truncated DCP");
+        Map<Integer,double[]> result=new HashMap<>();
+        for(int i=0;i<entries;i++){
+            int pos=offset+2+i*12,id=b.getShort(pos)&65535,kind=b.getShort(pos+2),n=b.getInt(pos+4),start=b.getInt(pos+8);
+            if(result.containsKey(id))throw new IOException("Duplicate DCP entry");
+            if(id==50778 || id==50779){
+                if(kind!=3 || n!=1)throw new IOException("Invalid illuminant");
+                result.put(id,new double[]{b.getShort(pos+8)&65535});
+            }else if(id==50721 || id==50722 || id==50964 || id==50965){
+                if(kind!=10 || n!=9 || start<0 || start>data.length-72)throw new IOException("Expected RGB DCP");
+                double[] m=new double[9];
+                for(int j=0;j<9;j++){
+                    int d=b.getInt(start+j*8+4);
+                    if(d<=0 || Math.abs(m[j]=b.getInt(start+j*8)/(double)d)>64)throw new IOException("Invalid DCP coefficient");
+                }
+                double det=m[0]*(m[4]*m[8]-m[5]*m[7])-m[1]*(m[3]*m[8]-m[5]*m[6])+m[2]*(m[3]*m[7]-m[4]*m[6]);
+                if(Math.abs(det)<.000001)throw new IOException("Singular DCP matrix");
+                result.put(id,m);
+            }
+        }
+        if(!result.containsKey(50721)||!result.containsKey(50778)||result.containsKey(50722)!=result.containsKey(50779)
+            || result.containsKey(50965)&&!result.containsKey(50722))throw new IOException("Incomplete RGB profile");
+        return result;
+    }
     private ByteBuffer directory(int w,int h,List<String> meta,long delta,boolean packed)throws IOException{
         byte[] shading=meta.size()>30 && !meta.get(30).isEmpty()?android.util.Base64.decode(meta.get(30),0):null;
         if(shading!=null){
@@ -79,7 +112,7 @@ final class ClipDng {
         int[] bayer={0,1,1,2};
         int angle=Integer.parseInt(meta.get(15));
         double green=(Double.parseDouble(meta.get(7))+Double.parseDouble(meta.get(8)))*.5;
-        int illuminant=Integer.parseInt(meta.get(16));
+        int illuminant=profile==null?Integer.parseInt(meta.get(16)):(int)profile.get(50778)[0];
         int white=Integer.parseInt(meta.get(12));
         double[] black=numbers(meta.get(11),4);
         if(meta.size()>23){
@@ -114,9 +147,14 @@ final class ClipDng {
         ratios(50714,5,black);
         tag(50717,4,white);
         tag(50719,4,0,0);tag(50720,4,w,h);
-        ratios(50721,10,numbers(meta.get(13),9));
+        ratios(50721,10,profile==null?numbers(meta.get(13),9):profile.get(50721));
+        if(profile!=null && profile.containsKey(50722))ratios(50722,10,profile.get(50722));
         ratios(50728,5,green/Double.parseDouble(meta.get(6)),1,green/Double.parseDouble(meta.get(9)));
         tag(50778,3,illuminant);
+        if(profile!=null){
+            if(profile.containsKey(50779))tag(50779,3,(int)profile.get(50779)[0]);
+            for(int id:new int[]{50964,50965})if(profile.containsKey(id))ratios(id,10,profile.get(id));
+        }
         if(shading!=null){
             ByteBuffer src=ByteBuffer.wrap(shading);
             int rows=src.getInt(),cols=src.getInt(),height=Integer.parseInt(meta.get(29)),top=Integer.parseInt(meta.get(28));
@@ -231,7 +269,7 @@ final class ClipDng {
             return android.graphics.Bitmap.createBitmap(bitmap,0,0,w,h,rotate,true);
         }
     }
-    static int export(ContentResolver resolver,Uri clip,Uri report,long reserve)throws Exception{
+    static int export(ContentResolver resolver,Uri clip,Uri report,long reserve,Uri dcp)throws Exception{
         try(ParcelFileDescriptor file=resolver.openFileDescriptor(clip,"r");
             BufferedReader rows=new BufferedReader(new InputStreamReader(resolver.openInputStream(report),"UTF-8"))){
             FileDescriptor fd=file.getFileDescriptor();
@@ -242,6 +280,7 @@ final class ClipDng {
             if(w<=0 || h<=0 || (w|h)%2!=0 || (long)w*h>33554432)throw new IOException("Unsupported mosaic size");
             ByteBuffer pixels=ByteBuffer.allocateDirect(w*h*2);
             ClipDng dng=new ClipDng();
+            if(dcp!=null)try(InputStream stream=resolver.openInputStream(dcp)){dng.profile=readProfile(stream);}
             String directory="Download/TurtleCam/DNG_"+System.currentTimeMillis()+"/";
             rows.readLine();
             int index=0;

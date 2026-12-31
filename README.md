@@ -1,6 +1,6 @@
 # TurtleCam
 
-**Stable 0.1.9** · [0.2 preview and limitations](V020.md) · [Preview download](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.2.0-preview.1)
+**Stable 0.2.0** · [Features, test results and limitations](V020.md)
 
 [Remaining work by release](REMAINING_WORK.md) · [Detailed implementation and acceptance tests](MASTER_ROADMAP.md)
 
@@ -10,7 +10,7 @@ Select **Auto** in Focus and leave focus lock and lock on record off for continu
 
 <img src="cam_logo.jpeg" width="112" alt="TurtleCam">
 
-**[Download the signed APK](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.9/TurtleCam-0.1.9-arm64-v8a.apk)** · [Release notes and SHA-256](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.1.9) · [Test results](STATUS.md)
+**[Download the signed APK](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.2.0/TurtleCam-0.2.0-arm64-v8a.apk)** · [Release notes and SHA-256](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.2.0) · [Test results](STATUS.md)
 
 TurtleCam records ordinary video, Bayer RAW and 10-bit HEVC developed from the sensor on Android. Camera2 runs capture, Rust handles RAW processing and GPUI draws the controls.
 
@@ -70,7 +70,7 @@ Use a new recovery path. The RAW tool stops at the first unreadable record and k
 
 ## Laptop recording
 
-Download [remote_capture.py](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.1.9/remote_capture.py) on a trusted computer with Python 3 and ADB on PATH or in ANDROID_HOME. Run `python remote_capture.py serve --serial SERIAL --manual-pair --output build/remote-captures`. Import the generated pairing file through **Pair laptop** in General Settings. Keep the token and local URL private. Open the dashboard, choose RAW Video, RAW10 and the paired laptop destination. Monitor traffic is separate from capture. The dashboard offers full RGBA preview and a lower-bandwidth 320 × 180 option.
+Download [remote_capture.py](https://github.com/Crazy-Turtles/Turtlecam/releases/download/v0.2.0/remote_capture.py) on a trusted computer with Python 3 and ADB on PATH or in ANDROID_HOME. Run `python remote_capture.py serve --serial SERIAL --manual-pair --output build/remote-captures`. Import the generated pairing file through **Pair laptop** in General Settings. Keep the token and local URL private. Open the dashboard, choose RAW Video, RAW10 and the paired laptop destination. Monitor traffic is separate from capture. The dashboard offers full RGBA preview and a lower-bandwidth 320 × 180 option.
 
 ## Documentation
 

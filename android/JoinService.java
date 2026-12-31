@@ -74,10 +74,11 @@ public final class JoinService extends IntentService {
             .putExtra("frames",info.getLong("frames")).putExtra("log",info.getBoolean("log")).putExtra("reserve",info.getLong("reserve"));
         return true;
     }
-    static void edit(Context c,Uri source,long start,long end,boolean mute,long floor)throws Exception{
+    static void edit(Context c,Uri source,long start,long end,boolean mute,long floor,org.json.JSONObject grade,Lut lut)throws Exception{
         if(start<0 || end<=start)throw new IOException("Invalid trim range");
         String name="TurtleCam_"+System.currentTimeMillis()+"_edit.mp4";
-        String data=new org.json.JSONObject().put("trim",source.toString()).put("in",start)
+        if(lut!=null)lut.save(new File(c.getFilesDir(),name+".lut"));
+        String data=new org.json.JSONObject().put("grade",grade).put("lut",lut!=null).put("trim",source.toString()).put("in",start)
             .put("out",end).put("mute",mute).put("reserve",floor).toString();
         if(!queue(c).edit().putString(name,data).commit())throw new IOException("Cannot queue export");
         enqueue(c,name);
@@ -104,7 +105,7 @@ public final class JoinService extends IntentService {
             input.seekTo(start,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
             long origin=input.getSampleTime();
             if(origin<0 || origin>=end)throw new IOException("No decodable range");
-            if(sound>=0){
+            if(sound>=0 && !edit.has("grade")){
                 input.selectTrack(sound);
                 input.seekTo(origin,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
             }
@@ -121,6 +122,15 @@ public final class JoinService extends IntentService {
             try(ParcelFileDescriptor file=resolver.openFileDescriptor(dest,"rw")){
                 MediaMuxer output=new MediaMuxer(file.getFileDescriptor(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
                 try{
+                    if(edit.has("grade")){
+                        try(Grade pipeline=new Grade()){
+                            Lut lut=edit.optBoolean("lut")?Lut.restore(new File(getFilesDir(),name+".lut")):null;
+                            org.json.JSONObject settings=edit.getJSONObject("grade");
+                            settings.put("in",start).put("out",end);
+                            frames=pipeline.render(input,picture,sound,output,settings,lut,reserve);
+                            Log.i("TurtleCam","Graded frames="+frames);
+                        }
+                    }else{
                     output.setOrientationHint(video.getInteger(MediaFormat.KEY_ROTATION,0));
                     int v=output.addTrack(video),a=sound<0?-1:output.addTrack(input.getTrackFormat(sound));
                     output.start();
@@ -146,12 +156,13 @@ public final class JoinService extends IntentService {
                     }
                     if(frames==0)throw new IOException("No video frames");
                     output.stop();
+                    }
                 }finally{output.release();}
                 file.getFileDescriptor().sync();
             }
             row.clear();row.put("_display_name",name);row.put("is_pending",0);
             if(resolver.update(dest,row,null,null)!=1)throw new IOException("Cannot publish edit");
-            queue(this).edit().remove(name).commit();
+            if(queue(this).edit().remove(name).commit() && edit.optBoolean("lut"))new File(getFilesDir(),name+".lut").delete();
         }finally{input.release();}
     }
     static final class Take {

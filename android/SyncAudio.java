@@ -12,7 +12,7 @@ final class SyncAudio implements AutoCloseable {
     private static final int RATE=48000;
     private AudioRecord mic;
     private MediaCodec codec;
-    private MediaMuxer mux;
+    private TakeMux mux;
     private int track,priming;
     private long position,origin=-1,written,packets;
     private final byte[] scratch=new byte[4096];
@@ -136,7 +136,7 @@ final class SyncAudio implements AutoCloseable {
         reader.start();
     }
     static void impulseCheck(File file)throws Exception{
-        MediaMuxer target=new MediaMuxer(file.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        TakeMux target=new TakeMux(new MediaMuxer(file.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4));
         try(SyncAudio audio=new SyncAudio()){
             audio.codec=MediaCodec.createEncoderByType("audio/mp4a-latm");
             audio.codec.configure(audio.format(128),null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
@@ -159,13 +159,13 @@ final class SyncAudio implements AutoCloseable {
         return f;
     }
     private long segmentOrigin;
-    void reattach(MediaMuxer target,int kbps,long origin){
+    void reattach(TakeMux target,int kbps,long origin){
         int remaining=priming;
         attach(target,kbps);
         priming=remaining;
         segmentOrigin=origin;
     }
-    void attach(MediaMuxer target,int kbps){
+    void attach(TakeMux target,int kbps){
         mux=target;
         // Measured via impulseCheck on Android's AAC-LC implementation.
         priming="c2.android.aac.encoder".equals(codec.getName())?2:0;

@@ -70,6 +70,8 @@ impl Deck {
                         2 => "Output · delayed",
                         4 => "GPU · ¼ SDR 8-bit",
                         5 => "GPU · ¼ FP16 → SDR",
+                        6 => "HLG · 10-bit Output",
+                        7 => "PQ · 10-bit Output",
                         _ => "ISP fallback",
                     }))
                     .child(div().flex().items_center().gap_1().child(timer).child(msg))

@@ -537,6 +537,7 @@ public final class Capture extends NativeActivity {
         }
         else if(zoom!=null)b.append("-8,").append(Math.round(1000*zoomTarget)).append(',')
             .append(Math.round(1000*zoom.getLower())).append(',').append(Math.round(1000*zoom.getUpper())).append(';');
+        b.append("-19,").append(controls.prefs.getBoolean("fragments",false)?1:0).append(';');
         menu=b.append(lensLabels).toString();
         preview.clipping=controls.get(74)==1;
         nextStorage=0;
@@ -548,6 +549,8 @@ public final class Capture extends NativeActivity {
         preview.inverted=inverted;
         preview.degrees=(rotation+extraRotation())%360;
         preview.tint=controls.get(41);
+        int selectedTransfer=controls.get(56)==1?controls.get(57):controls.get(73);
+        preview.monitorTransfer=log && (selectedTransfer==1 || selectedTransfer==2)?selectedTransfer:0;
         preview.look=controls.get(43);
         preview.gradeOutput=controls.mode()==Profile.LOG && controls.get(56)==0 &&
             ((preview.look==2 && preview.custom!=null) || (preview.look==6 && controls.get(73)==0) || (preview.look==7 && controls.get(73)==1) || (preview.look==8 && controls.get(73)==5));
@@ -683,13 +686,46 @@ public final class Capture extends NativeActivity {
         end.setHint("End in seconds · default entire clip");
         CheckBox mute=new CheckBox(this);mute.setText("Remove audio");
         form.addView(start);form.addView(end);form.addView(mute);
+        CheckBox render=new CheckBox(this);render.setText("Render SDR grade · frame trim");
+        form.addView(render);
+        LinearLayout options=new LinearLayout(this);options.setOrientation(LinearLayout.VERTICAL);
+        form.addView(options);options.setVisibility(View.GONE);
+        render.setOnCheckedChangeListener((b,on)->options.setVisibility(on?View.VISIBLE:View.GONE));
+        SeekBar[] sliders=new SeekBar[4];
+        String[] labels={"Exposure (stops)","Contrast (%)","Saturation (%)","Target Mb/s"};
+        int[] minimum={-40,0,0,2},maximum={40,200,200,200},initial={0,100,100,50};
+        for(int i=0;i<4;i++){
+            final int j=i;
+            TextView title=new TextView(this);
+            SeekBar slider=sliders[i]=new SeekBar(this);
+            slider.setMin(minimum[i]);slider.setMax(maximum[i]);slider.setProgress(initial[i]);
+            title.setText(labels[i]+" · "+initial[i]);
+            slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onStartTrackingTouch(SeekBar v){}
+                public void onStopTrackingTouch(SeekBar v){}
+                public void onProgressChanged(SeekBar v,int value,boolean user){
+                    title.setText(labels[j]+" · "+(j==0?String.valueOf(value/10f):String.valueOf(value)));
+                }
+            });
+            options.addView(title);options.addView(slider);
+        }
+        CheckBox hevc=new CheckBox(this);hevc.setText("HEVC instead of AVC");options.addView(hevc);
+        Lut current=preview.custom;
+        CheckBox apply=new CheckBox(this);apply.setEnabled(current!=null);
+        apply.setText(current==null?"Import a LUT first":"Apply "+current.name+" · output Rec.709");
+        options.addView(apply);
+        ScrollView scroll=new ScrollView(this);scroll.addView(form);
         new android.app.AlertDialog.Builder(this).setTitle("Export copy")
-            .setMessage("Video starts at the preceding keyframe. Still uses the nearest frame to Start.")
-            .setView(form).setNegativeButton("Cancel",null)
+            .setMessage("Copy starts at the preceding keyframe. Grade uses the first frame at or after Start. Still saves the ungraded frame.")
+            .setView(scroll).setNegativeButton("Cancel",null)
             .setPositiveButton("Queue copy",(d,w)->{
                 try{
                     long a=editTime(start,0),b=editTime(end,Long.MAX_VALUE);
-                    JoinService.edit(this,uri,a,b,mute.isChecked(),reserve());
+                    org.json.JSONObject grade=render.isChecked()?new org.json.JSONObject()
+                        .put("ev",sliders[0].getProgress()/10.0).put("contrast",sliders[1].getProgress()/100.0)
+                        .put("sat",sliders[2].getProgress()/100.0).put("mbps",sliders[3].getProgress())
+                        .put("hevc",hevc.isChecked()):null;
+                    JoinService.edit(this,uri,a,b,mute.isChecked(),reserve(),grade,grade!=null && apply.isChecked()?current:null);
                     warning="Export queued";
                 }catch(Exception e){warning="Export failed · "+e.getMessage();}
             }).setNeutralButton("Save still",(d,w)->{
@@ -713,6 +749,16 @@ public final class Capture extends NativeActivity {
         double seconds=Double.parseDouble(raw);
         if(!(seconds>=0 && seconds<1e7))throw new IllegalArgumentException("Invalid time");
         return Math.round(seconds*1000000);
+    }
+    private Uri dcpSource,dcpReport;
+    private void exportSequence(Uri clip,Uri report,Uri profile){
+        long floor=reserve();
+        if(!exportBusy.compareAndSet(false,true)){warning="Export already running";return;}
+        new Thread(()->{
+            try{warning="Exported "+ClipDng.export(getContentResolver(),clip,report,floor,profile)+" DNG frames";}
+            catch(Exception e){warning="DNG export stopped · "+e.getMessage();Log.e("TurtleCam","DNG export",e);}
+            finally{exportBusy.set(false);}
+        },"DNG export").start();
     }
     private void showTakes(){
         List<String> names=new ArrayList<>();
@@ -764,13 +810,14 @@ public final class Capture extends NativeActivity {
                         new android.app.AlertDialog.Builder(this).setTitle("Develop RAW or export sequence").setNeutralButton("Develop frame",(a,b)->developFrame(uri,uris.get(side)))
                             .setMessage("Each Bayer sample uses two bytes. Export stops at the storage reserve. The source stays in place.")
                             .setNegativeButton("Cancel",null).setPositiveButton("Export",(x,y)->{
-                                long floor=reserve();
-                                if(!exportBusy.compareAndSet(false,true)){warning="Export already running";return;}
-                                new Thread(()->{
-                                    try{warning="Exported "+ClipDng.export(getContentResolver(),uri,uris.get(side),floor)+" DNG frames";}
-                                    catch(Exception e){warning="DNG export stopped · "+e.getMessage();Log.e("TurtleCam","DNG export",e);}
-                                    finally{exportBusy.set(false);}
-                                },"DNG export").start();
+                                new android.app.AlertDialog.Builder(this).setTitle("CinemaDNG color profile")
+                                    .setMessage("Use the recorded matrix or select a matching RGB DCP. Only matrices and illuminants are imported.")
+                                    .setNegativeButton("Recorded",(d2,w2)->exportSequence(uri,uris.get(side),null))
+                                    .setPositiveButton("Choose DCP",(d2,w2)->{
+                                        dcpSource=uri;dcpReport=uris.get(side);
+                                        startActivityForResult(new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                                            .setType("*/*").addCategory(android.content.Intent.CATEGORY_OPENABLE),434);
+                                    }).show();
                             }).show());
                 }
                 details.setNeutralButton("Delete…" ,(d,w)->new android.app.AlertDialog.Builder(this)
@@ -841,6 +888,23 @@ public final class Capture extends NativeActivity {
             queue.removeCallbacks(countdownStart);
         }
         int phase=status&255;
+        if(key==63 && index==23 && (phase==1 || phase==5) && controls.mode()==Profile.LOG){
+            runOnUiThread(()->new android.app.AlertDialog.Builder(this).setTitle("Direct Log resampling")
+                .setMessage("Applied to scaled or zoomed frames. Higher quality can reduce recording speed.")
+                .setPositiveButton("Choose",(d,w)->new android.app.AlertDialog.Builder(this)
+                    .setSingleChoiceItems(new String[]{"Bilinear","Area · downsampling","Bicubic"},controls.prefs.getInt("samplingQuality",0),(dlg,i)->{
+                        controls.prefs.edit().putInt("samplingQuality",i).apply();
+                        queue.post(()->{if(idleReader!=null)closeIdleRenderer();});
+                        dlg.dismiss();
+                    }).show()).setNegativeButton("Cancel",null).show());
+            return;
+        }
+        if(key==63 && index==22 && (phase==1 || phase==5)){
+            boolean enabled=!controls.prefs.getBoolean("fragments",false);
+            controls.prefs.edit().putBoolean("fragments",enabled).apply();
+            warning=enabled?"Fragmented MP4 · applies to next movie":"Segmented MP4 · automatic join";
+            updateMenu();return;
+        }
         if(key==63 && index==21 && (phase==1 || phase==5)){
             if(lowUs<=0 || lowIso<=0){warning="Manual sensor unavailable";return;}
             int half=Math.max(lowUs,Math.min(highUs,frameUs()/2));
@@ -1150,6 +1214,10 @@ public final class Capture extends NativeActivity {
             }catch(Exception e){warning="Invalid laptop pairing file";}
             return;
         }
+        if(code==434){
+            if(dcpSource!=null && dcpReport!=null)exportSequence(dcpSource,dcpReport,data.getData());
+            dcpSource=dcpReport=null;return;
+        }
         if(code!=433)return;
         new Thread(()->{
             try(java.io.InputStream in=getContentResolver().openInputStream(data.getData())){
@@ -1355,6 +1423,7 @@ public final class Capture extends NativeActivity {
         StringBuilder key=new StringBuilder("v5.020.").append(android.os.Build.FINGERPRINT).append('.').append(device.getId()).append('.').append(physicalLens).append('.').append(controls.mode()).append('.').append(controls.get(73));
         for(int k:new int[]{10,11,12,13,14,25,26,39,43,44,45,46,49,50,53,54,55,56,57,58,59,60,61,66,70,71,76,86,15,48,51,52,64,65,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103})
             key.append('.').append(controls.get(k));
+        key.append('.').append(controls.prefs.getInt("samplingQuality",0)).append('.').append(controls.prefs.getBoolean("fragments",false));
         for(String param:new String[]{"nr.green","nr.rb","nr.shadow","nr.edge"})key.append('.').append(controls.prefs.getInt(param,100));
         return key.toString();
     }
@@ -3648,6 +3717,9 @@ public final class Capture extends NativeActivity {
             Log.w("TurtleCam","Interrupted RAW checkpoint frames, timestamp, bytes="+checkpoint);
         }
         boolean movie="video/mp4".equals(getContentResolver().getType(uri));
+        if(movie)try(ParcelFileDescriptor descriptor=getContentResolver().openFileDescriptor(uri,"rw")){
+            if(descriptor!=null)TakeMux.recover(descriptor.getFileDescriptor());
+        }catch(Exception e){Log.w("TurtleCam","Interrupted movie retained for inspection",e);}
         if(movie)controls.prefs.edit().putBoolean("damaged."+uri.getLastPathSegment(),true).commit();
         ContentValues row=new ContentValues();
         row.put(MediaStore.MediaColumns.IS_PENDING,0);
