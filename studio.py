@@ -1,6 +1,9 @@
 """TurtleCam offline companion. Run python studio.py --help."""
 import argparse
 import csv
+import math
+import struct
+import tempfile
 import hashlib
 import json
 import os
@@ -73,6 +76,113 @@ def copy_resume(src,dst):
     return digest.hex()
 
 
+def recover_fragments(source, destination):
+    """Copy the initialized prefix through the last complete moof/mdat pair."""
+    if destination.exists():
+        raise FileExistsError(destination)
+    size = source.stat().st_size
+    ready = fragment = False
+    boundary = pairs = 0
+    with source.open("rb") as stream:
+        while stream.tell()+8 <= size:
+            pos = stream.tell()
+            length,kind = struct.unpack(">I4s",stream.read(8))
+            header = 8
+            if length == 1:
+                if pos+16 > size:
+                    break
+                length = struct.unpack(">Q",stream.read(8))[0]
+                header = 16
+            if length < header or pos+length > size:
+                break
+            if kind == b"moov":
+                if ready:
+                    break
+                ready = True
+            elif kind == b"moof":
+                if fragment or not ready:
+                    break
+                fragment = True
+            elif kind == b"mdat":
+                if not fragment or length == header:
+                    break
+                fragment = False
+                boundary = pos+length
+                pairs += 1
+            stream.seek(pos+length)
+        if not pairs:
+            raise ValueError("no complete initialized fragments")
+        stream.seek(0)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+            copy = Path(folder)/"prefix.mp4"
+            with copy.open("xb") as output:
+                remaining = boundary
+                while remaining:
+                    block = stream.read(min(remaining,4<<20))
+                    if not block:
+                        raise IOError("source shortened during recovery")
+                    output.write(block)
+                    remaining -= len(block)
+                output.flush()
+                os.fsync(output.fileno())
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-xerror","-i",str(copy),
+                            "-map","0:v:0","-map","0:a?","-f","null","-"],check=True)
+            os.link(copy,destination)
+    return {"fragments":pairs,"retained_bytes":boundary,"omitted_bytes":size-boundary}
+
+
+def stabilize(source, transforms, destination, focal, crop):
+    """Apply the motion solver's three rotations per frame to an upright CFR review copy."""
+    import cv2
+    import numpy as np
+    if destination.exists() or not 0 < focal < 100000 or not 0 < crop < .5:
+        raise ValueError("choose a new output, focal length in pixels and crop fraction")
+    video = next(t for t in probe(source)["streams"] if t["codec_type"]=="video")
+    w,h = video["width"], video["height"]
+    fps = video["avg_frame_rate"]
+    if video.get("pix_fmt") not in ("yuv420p","yuvj420p") or video.get("color_transfer") in ("arib-std-b67","smpte2084"):
+        raise ValueError("use an 8-bit SDR review source")
+    if fps != video["r_frame_rate"] or fps=="0/0" or any(d.get("rotation",0) for d in video.get("side_data_list",[])):
+        raise ValueError("use an upright constant-rate source with no rotation tag")
+    y = np.arange(h,dtype=np.float32)[:,None]
+    x = (np.arange(w,dtype=np.float32)[None,:]-(w-1)/2)*(1-crop)
+    v = (y-(h-1)/2)*(1-crop)
+    t = y*2/max(h-1,1)
+    camera = cv2.VideoCapture(str(source))
+    try:
+        with tempfile.TemporaryDirectory(dir=destination.parent) as folder, transforms.open() as rows:
+            temp = Path(folder)/"review.mp4"
+            args = ["ffmpeg","-nostdin","-v","error","-f","rawvideo","-pix_fmt","bgr24","-s",f"{w}x{h}",
+                    "-r",fps,"-i","-","-i",str(source),"-map","0:v","-map","1:a?","-c:a","copy",
+                    "-c:v","libx264","-pix_fmt","yuv420p","-crf","16",str(temp)]
+            with subprocess.Popen(args,stdin=subprocess.PIPE) as process:
+                count = 0
+                for row in rows:
+                    values = [float(item) for item in row.split()]
+                    if len(values)!=9 or not all(math.isfinite(x) for x in values):
+                        raise ValueError("expected nine finite motion coefficients")
+                    success,image = camera.read()
+                    if not success:
+                        raise ValueError("more transforms than decoded pictures")
+                    def axis(i):
+                        return np.where(t<1,values[i]*(1-t)+values[i+3]*t,
+                                        values[i+3]*(2-t)+values[i+6]*(t-1))
+                    roll = axis(2)
+                    mx = x+(w-1)/2+axis(1)*focal-v*roll
+                    my = v+(h-1)/2-axis(0)*focal+x*roll
+                    if mx.min()<0 or mx.max()>w-1 or my.min()<0 or my.max()>h-1:
+                        raise ValueError(f"crop exhausted at frame {count+1}")
+                    frame = cv2.remap(image,mx.astype("float32"),my.astype("float32"),cv2.INTER_LINEAR)
+                    process.stdin.write(frame.tobytes())
+                    count += 1
+                process.stdin.close()
+                if process.wait() or not count or camera.read()[0]:
+                    raise ValueError("incomplete render or mismatched frame count")
+            os.link(temp,destination)
+    finally:
+        camera.release()
+
+
 def render(job):
     if job.get("version")!=1:
         raise ValueError("expected recipe version 1")
@@ -120,7 +230,7 @@ def render(job):
         args+=["-c:v",codec,"-pix_fmt",pixel,"-fps_mode","passthrough"]
         if job.get("mute"):args+=["-an"]
         else:args+=["-af",f"volume={number('gain_db',0,-60,18)}dB","-c:a","aac","-b:a","192k"]
-        if job.get("fragmented"):args+=["-movflags","+frag_keyframe+empty_moov+default_base_moof"]
+        if job.get("fragmented"):args+=["-bf","0","-force_key_frames","expr:gte(t,n_forced*2)","-movflags","+frag_keyframe+empty_moov+default_base_moof"]
     else:raise ValueError("output must be .png or .mp4")
     partial=dst.with_name(dst.stem+".partial"+dst.suffix)
     subprocess.run(args+[str(partial.resolve())],check=True)
@@ -159,12 +269,26 @@ def main():
         if name=="motion":
             p.add_argument("--still",type=Path)
             p.add_argument("--seconds",type=float,default=.4)
+    recover=subs.add_parser("recover")
+    recover.add_argument("source",type=Path)
+    recover.add_argument("output",type=Path)
+    stabilize_parser=subs.add_parser("stabilize")
+    stabilize_parser.add_argument("source",type=Path)
+    stabilize_parser.add_argument("transforms",type=Path)
+    stabilize_parser.add_argument("output",type=Path)
+    stabilize_parser.add_argument("--focal-px",type=float,required=True)
+    stabilize_parser.add_argument("--crop",type=float,default=.15)
     view=subs.add_parser("view")
     view.add_argument("config",type=Path)
     view.add_argument("view",choices=["AgX","ACES 2.0"])
     view.add_argument("destination",type=Path)
     view.add_argument("--stops",type=float,default=0)
     a=parser.parse_args()
+    if a.action=="recover":
+        print(recover_fragments(a.source,a.output))
+        return
+    if a.action=="stabilize":
+        return stabilize(a.source,a.transforms,a.output,a.focal_px,a.crop)
     if a.action=="view":
         if not -8<=a.stops<=8:parser.error("Exposure out of range")
         return make_view(a.config,a.view,a.destination,a.stops)

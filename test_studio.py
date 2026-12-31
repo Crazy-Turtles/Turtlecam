@@ -13,6 +13,25 @@ class StudioTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"TIFF field"):
                     pack_tag(kind,[value])
 
+    def test_dcp_matrices(self):
+        import struct
+        from traw_to_dng import dcp_matrices
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"camera.dcp"
+            header=struct.pack("<2sHIH",b"II",0x4352,8,2)
+            header+=struct.pack("<HHII",50778,3,1,21)+struct.pack("<HHII",50721,10,9,38)+bytes(4)
+            path.write_bytes(header+b"".join(struct.pack("<ii",int(i%4==0),1) for i in range(9)))
+            self.assertEqual(dcp_matrices(path)[50721][1][4],1)
+            path.write_bytes(header)
+            with self.assertRaises(ValueError):dcp_matrices(path)
+
+    def test_fragment_recovery_rejects_missing_media(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"broken.mp4"
+            path.write_bytes(bytes.fromhex("000000086d6f6f76000000086d6f6f66000000206d646174"))
+            with self.assertRaises(ValueError):studio.recover_fragments(path,path.with_suffix(".copy"))
+            self.assertFalse(path.with_suffix(".copy").exists())
+
     def test_resume(self):
         with tempfile.TemporaryDirectory() as work:
             src=Path(work)/"a.traw"

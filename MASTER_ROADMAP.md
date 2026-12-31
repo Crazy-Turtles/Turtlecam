@@ -308,9 +308,11 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ## 0.2 — Computational cinematography
 
+See [v0.2 implementation notes](V020.md) for code changes, limitations and test results since v0.1.9. Existing evidence from earlier builds is historical.
+
 ### M01 — Motion clocks and calibration · P12
 
-- [ ] 🟨 In progress · Offline stationary gyro bias and noise estimation with clock rejection. On-device calibration UI pending.
+- [ ] 🟨 In progress · Offline stationary gyro bias and noise estimation with clock rejection. Gyro calibration and reset in Lens. Gravity alignment and sensor clock qualification pending.
 - **Implementation** — Map gyro, accelerometer, gravity, camera exposure midpoint and rolling-shutter timing onto one clock. Add a stable-surface calibration screen. Compute three-axis bias, noise, sampling frequency, gravity alignment, level offset and timestamp stability. Reject motion, save per device and provide Reset.
 - **Acceptance** — Replay stationary data, isolated spikes, sustained motion, jitter and missing sensors. Verify bias reduction, moving-sample rejection, repeatability, persistence and reset. Check horizontal, vertical and overhead level against a reference.
 
@@ -322,7 +324,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### M03 — Stabilization controls · M02
 
-- [ ] 🟨 In progress · Direct Log gyro, strength, crop margin, smoothing and OIS selection. Calibration UI pending.
+- [ ] 🟨 In progress · Direct Log gyro, strength, crop margin, smoothing and OIS selection. Calibration controls added. Validate on a stable surface.
 - **Implementation** — Offer Off, OIS only, EIS and Hybrid with sensor-dependent reasons. Add 0–100% strength, 5–30% crop allowance, 0–100% smoothing, stabilization preview and calibration shortcut. Prevent conflicting HAL stabilization.
 - **Acceptance** — Verify sliders affect the recorded transform, zero strength has zero correction, crop limits hold and OIS requests reach supported lenses. Compare disabled sensors, preview toggling and hybrid behavior.
 
@@ -358,7 +360,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### E02 — Automatic ISO controller · E01, P12
 
-- [ ] 🟨 In progress · Rust damped exposure updates from sampled ISP luma. Spot and flicker controls pending.
+- [ ] 🟨 In progress · Rust damped exposure updates from sampled ISP luma. Average, center weighted and center spot controls added. Flicker qualification pending.
 - **Implementation** — Implement timestamp-based exposure error, settling hysteresis, ISO bounds, transition speed, exposure compensation and highlight emergency handling in Rust. Support center, spot/tap and frame metering. Add maximum shutter duration and Auto/50/60 Hz anti-flicker.
 - **Acceptance** — Run dark-to-bright ramps, static scenes, clipped lamps, backlit faces and flickering lights. Measure overshoot, settling time and flicker. Check ISO caps, shutter stability and manual overrides.
 
@@ -376,7 +378,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### F02 — Rack focus · F01
 
-- [ ] 🟨 In progress · Selectable eased pull duration. Named points pending.
+- [ ] 🟨 In progress · Selectable eased pull duration. A/B marks added for focus and zoom. Measure pull repeatability.
 - **Implementation** — Store A/B and additional named focus points per lens. Interpolate in calibrated lens space with adjustable duration, speed and easing. Allow reversal, cancel, automation and tapping either endpoint during capture.
 - **Acceptance** — Record A→B→A at several durations. Check metadata trajectory, endpoint repeatability, no discontinuity on interruption, and safe cancellation after a lens change.
 
@@ -396,7 +398,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### Q02 — Spatial noise controls · B08
 
-- [ ] 🟨 In progress · Overlapping spatial filter. Separate channel controls pending.
+- [ ] 🟨 In progress · Overlapping spatial filter. Separate green, red/blue, shadow and edge controls added.
 - **Implementation** — Implement Off, Low sensor-aware spatial, Medium bilateral and High spatial plus temporal. Use noise profile, ISO and black level to set thresholds. Expose luma, chroma, shadow strength and detail preservation independently for processed output.
 - **Acceptance** — Measure dark-patch variance, flat-field seams, color bleed and edge response. Sweep controls individually, confirm untouched Bayer files and require measured cost before changing defaults.
 
@@ -426,7 +428,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### Q07 — Additional transfer and gamut presets · Q06
 
-- [ ] 🟨 In progress · ACEScc added as a clipped 10-bit approximation, AP1 default. Other requested profiles pending.
+- [ ] 🟨 In progress · ACEScc added as a clipped 10-bit approximation, AP1 default. Cineon and S-Log2 added. Remaining profiles require verified references.
 - **Implementation** — Track Apple Log 2, Samsung Log, Cineon, Sony S-Log2, ACEScc, Blackmagic Film Gen 4 and Canon Log individually. Research each authoritative specification and compatible gamut. Append stable IDs, UI names, defaults, export mappings and reference transforms. Mark undocumented profiles blocked until validated.
 - **Acceptance** — For each profile run Q06 vectors, persistence, migration, independent gamut override, actual file decode and grading import. Preserve old numeric settings and distinguish sensor emulation from mathematically defined transforms.
 
@@ -438,7 +440,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### Q09 — Sensor calibration and DCP · Q06
 
-- [ ] 🟨 In progress · Persistent per-lens linear RGB correction matrix with validation and reset. DCP parser pending.
+- [ ] 🟨 In progress · Persistent per-lens linear RGB correction matrix with validation and reset. Desktop DNG export accepts RGB matrix DCP tags. Android profile import remains open.
 - **Implementation** — Store profiles per device and physical lens. Import custom input/output matrices and DCP profiles with explicit support for illuminants, calibration and forward matrices. Reject invalid or unsupported sections with reasons. Offer reset and compare views.
 - **Acceptance** — Use synthetic primaries, singular matrices and dual illuminants. With a physical chart measure gray balance and color error under daylight and tungsten. Mark real-world calibration pending without a known target.
 
@@ -458,13 +460,13 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### D01 — Clip library and playback · B24
 
-- [ ] 🟨 In progress · Desktop catalogue groups exact sidecar names and reads duration and gaps. App grouping pending.
+- [ ] 🟨 In progress · Desktop catalogue groups exact sidecar names and reads duration and gaps. Phone library groups RAW sidecars. Validate naming and orphan recovery.
 - **Implementation** — Group segments, RAW reports, audio and optional motion by exact take ID. Show thumbnail, actual size, duration, path, profile, gap count and recovery state. Add scrub, frame stepping, playback, reveal/share and confirmed deletion with explicit sidecar scope.
 - **Acceptance** — Import old and new takes, similar names, missing reports and interrupted segments. Check seek, grouping, rotation, deletion isolation and source preservation.
 
 ### D02 — On-device RAW development · Q01–Q11
 
-- [ ] 🟨 In progress · On-device RAW frame selection, half-size development, exposure, warmth, persistent recipe and PNG save. Full sequence development pending.
+- [ ] 🟨 In progress · On-device RAW frame selection, full-file-resolution development with shading correction, exposure, warmth, persistent recipe and PNG save. Full sequence development pending.
 - **Implementation** — Read versioned RAW16 and packed/compressed RAW10 streams, match reports by timestamp, restore phase, crop, black/white, shading, WB and calibration. Reuse the live color pipeline for non-destructive development. Save editable per-clip settings.
 - **Acceptance** — Round-trip full, half, quarter and cropped takes through phone and desktop CinemaDNG plus WAV. Compare Bayer samples and metadata exactly. Handle missing rows, corrupt tails and partial export without damaging originals.
 
@@ -488,13 +490,13 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### D06 — Background export queue · D05, B14–B15
 
-- [ ] 🟨 In progress · Desktop serial recipe batches only. Android foreground queue pending.
+- [ ] 🟨 In progress · Android foreground queue for sync-frame copies with manual retry. Full transcode queue pending.
 - **Implementation** — Persist job input permissions, edit revision, target, progress and temporary destination. Use a visible background job with progress, cancel, retry and safe restart from a verified checkpoint. Check reserve and prioritize active capture.
 - **Acceptance** — Queue mixed jobs, interrupt during decode, encode and publish, revoke access and fill storage. Confirm cancellation releases resources, restart avoids duplicates and originals survive.
 
 ### D07 — Post stabilization · M01–M06, D03
 
-- [ ] 🟨 In progress · Rust motion solver accepts frame midpoint and skew. Render integration pending.
+- [ ] 🟨 In progress · Rust motion solver accepts frame midpoint and skew. Desktop SDR review renderer added. Validate geometry and synchronization.
 - **Implementation** — Allow saved gyro, accelerometer and GCSV input. Align motion to exposure timestamps and apply editable smoothing, crop, horizon and rolling shutter correction. Explain missing motion data on clips recorded without it.
 - **Acceptance** — Compare known motion against live correction and a Gyroflow import. Verify offset, drift, crop, absent files and unchanged audio length. Respect RAW-only motion logging by default.
 
@@ -506,7 +508,7 @@ Paths below are relative to `android/` unless qualified. Search for method names
 
 ### D09 — Fragmented MP4 and single-file delivery · B23–B24
 
-- [ ] 🟨 In progress · Desktop fragmented MP4 output option only. Recording journal and Android muxer pending.
+- [ ] 🟨 In progress · Desktop fragmented MP4 export and complete-fragment prefix recovery. Recording journal and Android muxer pending.
 - **Implementation** — Prototype a journaled initialization segment and keyframe-aligned fragments with continuous video/audio timestamps. Checkpoint durable offsets. Recover through the last complete fragment and finalize one file, with automatic compatible remux when required. Retain current verified join fallback.
 - **Acceptance** — Kill during initialization, fragment write, checkpoint, finalization and remux. Test over 4 GiB and 30 minutes. Verify playable prefix, no repeated or missing boundary samples, retained parts until verification and one final library entry.
 

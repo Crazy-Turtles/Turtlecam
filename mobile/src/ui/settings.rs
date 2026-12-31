@@ -489,6 +489,8 @@ pub fn name(k: usize, v: i32) -> String {
             "Blackmagic Film Gen 5",
             "Gamma 2.6",
             "ACEScc · clipped",
+            "Cineon",
+            "Sony S-Log2",
         ]),
         10 => {
             if v == 2160 {

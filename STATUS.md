@@ -1,3 +1,5 @@
+[v0.2 preview results and open gates](V020.md)
+
 # TurtleCam 0.1.9
 
 Signed ARM64 update. Use the matching remote_capture.py for laptop capacity reporting.

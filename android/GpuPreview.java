@@ -142,6 +142,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
     private int maskWidth,maskHeight,maskTexture;
     private volatile boolean rawMask;
     private long approximateAt;
+    volatile int meterMode;
     volatile boolean meterPriority;
     volatile float displayLuma;
     volatile long lumaTime;
@@ -562,7 +563,7 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
         fitFrame();
         bindMonitor(program);
         Lut current=look>=6?displayLut:custom;
-        boolean conversion=look>=6 && useProcessed && !baked;
+        boolean conversion=(look==2 || look>=6) && useProcessed && !baked;
         boolean useGrade=current!=null && ((!output && look==2) || (conversion && gradeOutput && graded));
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D,atlas);
@@ -589,12 +590,17 @@ final class GpuPreview extends GLSurfaceView implements GLSurfaceView.Renderer {
             glUniform1i(glGetUniformLocation(program,"clip"),4);
             glDrawArrays(GL_TRIANGLE_STRIP,0,4);
             meterPixels.clear();glReadPixels(0,0,32,18,GL_RGBA,GL_UNSIGNED_BYTE,meterPixels);
-            int hits=0,total=0;
+            int hits=0,total=0,weight=0;
+            int mode=meterMode;
             for(int i=0;i<meterPixels.capacity();i+=4){
                 if(meterPixels.get(i)!=0)hits++;
-                total+=meterPixels.get(i+1)&255;
+                int x=(i/4)%32,y=i/128;
+                int dx=x*2-31,dy=y*2-17;
+                int scale=mode==2?(Math.abs(dx)<=3 && Math.abs(dy)<=1?1:0):mode==1 && dx*dx+dy*dy<100?4:1;
+                total+=scale*(meterPixels.get(i+1)&255);
+                weight+=scale;
             }
-            displayLuma=total/(576f*255);
+            displayLuma=total/(weight*255f);
             lumaTime=now;
             if(!sensorClip())clipPermille=Math.round(hits*1000f/576);
             glBindFramebuffer(GL_FRAMEBUFFER,0);fitFrame();bindMask();

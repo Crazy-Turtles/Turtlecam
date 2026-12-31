@@ -148,7 +148,17 @@ final class ClipDng {
         v=Math.max(0,Math.min(1,v));
         return (int)Math.round(255*(v<.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055));
     }
-    // Each output pixel uses the four independent phases in a 2 x 2 Bayer cell.
+    // Keep three rows of linear samples. The interpolation never changes the source mosaic.
+    private static double shadingAt(ByteBuffer map,int x,int y,int w,int h,int top,int sensor,int channel){
+        if(map==null)return 1;
+        int rows=map.getInt(0),cols=map.getInt(4);
+        double u=(x+.5)*(cols-1)/w,v=(top+(y+.5)*(sensor-2.0*top)/h)*(rows-1)/sensor;
+        int a=(int)u,b=(int)v,offset=8+16*(b*cols+a)+4*channel;
+        u-=a;v-=b;
+        double upper=map.getFloat(offset)*(1-u)+map.getFloat(offset+16)*u;
+        offset+=cols*16;
+        return upper*(1-v)+(map.getFloat(offset)*(1-u)+map.getFloat(offset+16)*u)*v;
+    }
     static android.graphics.Bitmap develop(ContentResolver resolver,Uri clip,Uri report,int frame,float ev,float warmth)throws Exception{
         try(ParcelFileDescriptor file=resolver.openFileDescriptor(clip,"r");
             BufferedReader rows=new BufferedReader(new InputStreamReader(resolver.openInputStream(report),"UTF-8"))){
@@ -180,25 +190,45 @@ final class ClipDng {
             for(int j=0;j<4;j++)gains[j]=Double.parseDouble(row.get(6+j))*Math.pow(2,ev);
             gains[0]*=Math.pow(2,warmth);gains[3]*=Math.pow(2,-warmth);
             if(phase>=2){double swap=gains[1];gains[1]=gains[2];gains[2]=swap;}
-            double[] matrix=numbers(row.get(24),9),b=new double[4];
-            int[] line=new int[w/2];
-            android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(w/2,h/2,android.graphics.Bitmap.Config.ARGB_8888);
-            for(int y=0;y<h;y+=2){
-                for(int x=0;x<w;x+=2){
-                    for(int j=0;j<4;j++){
-                        double sample=pixels.getShort(2*((y+j/2)*w+x+j%2))&65535;
-                        b[j^phase]=Math.max(0,(sample-black[j])/(white-black[j]))*gains[j^phase];
+            double[] matrix=numbers(row.get(24),9);
+            ByteBuffer map=row.size()>30 && !row.get(30).isEmpty()?ByteBuffer.wrap(android.util.Base64.decode(row.get(30),0)):null;
+            int top=map==null?0:Integer.parseInt(row.get(28)),sensor=map==null?h:Integer.parseInt(row.get(29));
+            int[] line=new int[w];
+            double[][] strip=new double[3][w];
+            android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(w,h,android.graphics.Bitmap.Config.ARGB_8888);
+            for(int next=0;next<=h;next++){
+                if(next<h)for(int x=0;x<w;x++){
+                    int site=2*(next&1)+(x&1),color=site^phase;
+                    double sample=pixels.getShort(2*(next*w+x))&65535;
+                    strip[next%3][x]=Math.max(0,(sample-black[site])/(white-black[site]))*gains[color]
+                        *shadingAt(map,x,next,w,h,top,sensor,color);
+                }
+                if(next==0)continue;
+                int y=next-1;
+                double[] center=strip[y%3],up=strip[(y==0?1:y-1)%3],down=strip[(next==h?h-2:next)%3];
+                for(int x=0;x<w;x++){
+                    int left=x==0?1:x-1,right=x==w-1?w-2:x+1;
+                    int site=(2*(y&1)+(x&1))^phase;
+                    double horizontal=(center[left]+center[right])*.5,vertical=(up[x]+down[x])*.5;
+                    double r,g,blue;
+                    if(site==0 || site==3){
+                        double diagonal=(up[left]+up[right]+down[left]+down[right])*.25;
+                        r=site==0?center[x]:diagonal;
+                        blue=site==3?center[x]:diagonal;
+                        double dx=Math.abs(center[left]-center[right]),dy=Math.abs(up[x]-down[x]);
+                        g=(horizontal*(dy+.001)+vertical*(dx+.001))/(dx+dy+.002);
+                    }else{
+                        g=center[x];r=site==1?horizontal:vertical;blue=site==1?vertical:horizontal;
                     }
-                    double r=b[0],g=(b[1]+b[2])*.5,blue=b[3];
-                    line[x/2]=android.graphics.Color.rgb(srgb(matrix[0]*r+matrix[1]*g+matrix[2]*blue),
+                    line[x]=android.graphics.Color.rgb(srgb(matrix[0]*r+matrix[1]*g+matrix[2]*blue),
                         srgb(matrix[3]*r+matrix[4]*g+matrix[5]*blue),srgb(matrix[6]*r+matrix[7]*g+matrix[8]*blue));
                 }
-                bitmap.setPixels(line,0,w/2,0,y/2,w/2,1);
+                bitmap.setPixels(line,0,w,0,y,w,1);
             }
             int degrees=Integer.parseInt(row.get(15));
             if(degrees==0)return bitmap;
             android.graphics.Matrix rotate=new android.graphics.Matrix();rotate.postRotate(degrees);
-            return android.graphics.Bitmap.createBitmap(bitmap,0,0,w/2,h/2,rotate,true);
+            return android.graphics.Bitmap.createBitmap(bitmap,0,0,w,h,rotate,true);
         }
     }
     static int export(ContentResolver resolver,Uri clip,Uri report,long reserve)throws Exception{

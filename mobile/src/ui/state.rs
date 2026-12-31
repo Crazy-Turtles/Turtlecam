@@ -4,6 +4,7 @@ pub struct Snapshot {
     pub tilt: i32,
     pub level_on: bool,
     pub source_status: i32,
+    pub pixel_limit: i32,
     pub grade_state: i32,
     pub output_preview: bool,
     pub convert25: bool,
@@ -78,6 +79,7 @@ impl Snapshot {
             tilt: 90,
             level_on: false,
             source_status: 0,
+            pixel_limit: 0,
             grade_state: 0,
             output_preview: false,
             convert25: false,
@@ -128,6 +130,7 @@ impl Snapshot {
                     s.tilt = n.next().unwrap_or(90);
                 }
                 -16 => s.source_status = val,
+                -18 => s.pixel_limit = val,
                 -17 => s.grade_state = val,
                 -14 => s.output_preview = val == 1,
                 -12 => s.recommended = val == 1,

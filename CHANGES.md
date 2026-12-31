@@ -1,5 +1,9 @@
 # TurtleCam changes
 
+## 0.2.0-preview.1
+
+See [features and test limits](V020.md). The stable update channel remains on v0.1.9.
+
 ## 0.1.9
 
 Signed ARM64 update. Use the matching remote_capture.py for laptop capacity reporting.

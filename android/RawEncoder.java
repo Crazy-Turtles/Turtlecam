@@ -186,7 +186,7 @@ final class RawEncoder implements AutoCloseable {
     private static final String FRAG="#version 310 es\n"+
         "layout(local_size_x=8,local_size_y=8) in;layout(std430,binding=0) writeonly buffer Output{uint dst[];};layout(std430,binding=1) writeonly buffer Monitor{uint monitorPixels[];};"+
         "precision highp float;precision highp int;uniform highp usampler2D mosaic,prior;uniform float temporal,cropZoom;uniform vec3 correction,scanDelta;uniform highp sampler3D bakedLut;uniform int bake;uniform float lutAmount,lutSize;uniform vec3 lutMin,lutMax;"+
-        "uniform highp sampler2D shading;uniform int hasMap,recover,writePreview,fpPreview;uniform float sharpen,noiseMix;uniform mat3 destination;uniform float exposureScale;uniform vec4 pedestal,gain;uniform float white;uniform mat3 ccm;uniform int nativeCrop,cfa,hdr,rec709,out709,outCurve,height,width,stride,rows;"+
+        "uniform highp sampler2D shading;uniform int hasMap,recover,writePreview,fpPreview;uniform vec4 noiseControl;uniform float sharpen,noiseMix;uniform mat3 destination;uniform float exposureScale;uniform vec4 pedestal,gain;uniform float white;uniform mat3 ccm;uniform int nativeCrop,cfa,hdr,rec709,out709,outCurve,height,width,stride,rows;"+
         "float log3(float x){return (x<.01125?95.+x*(171.21029469-95.)/.01125:420.+261.5*log((x+.01)/.19)/log(10.))/1023.;}"+
         "float hlg(float x){return x<=1./12.?sqrt(3.*x):.17883277*log(12.*x-.28466892)+.55991073;}"+
         "float pq(float x){float y=pow(clamp(x*.1,0.,1.),2610./16384.);return pow((3424./4096.+2413./128.*y)/(1.+2392./128.*y),2523./32.);}"+
@@ -215,6 +215,9 @@ final class RawEncoder implements AutoCloseable {
         "if(hdr==19)return x<.005?8.2836059324*x+.0924657534:.08692876065*log(x+.00549407243)+.5300133392;"+
         // https://docs.acescentral.com/encodings/acescc/ · MP4 clamps the signed toe.
         "if(hdr==21)return (log2(x<1./32768.?1./65536.+.5*x:x)+9.72)/17.52;"+
+        // Same code values and sources as core/src/transfer.rs, IDs 22 and 23.
+        "if(hdr==22){float black=pow(10.,-590./300.);return (685.+300.*log(black+x*(1.-black))/log(10.))/1023.;}"+
+        "if(hdr==23)return (64.+876.*(.432699*log(155.*y/219.+.037584)/log(10.)+.646596))/1023.;"+
         "if(hdr==20)return pow(x,1./2.6);"+
         "if(hdr==8)return x<=.00262409?10.44426855*x:(log2(x+.0075)+7.)*.07329248;return log3(x);}"+
         "uniform highp sampler2D curveMap;uniform int tableEnd;"+
@@ -226,8 +229,8 @@ final class RawEncoder implements AutoCloseable {
         // A 2x2 output group shares one 4x4 CFA footprint. Gather each site only once.
         "float rawAt(ivec2 p){float a=site(p);if(noiseMix>0.){"+
         "vec4 d=vec4(site(p+ivec2(2,0)),site(p-ivec2(2,0)),site(p+ivec2(0,2)),site(p-ivec2(0,2)))-a;"+
-        "vec4 weight=1.-smoothstep(vec4(.006*white),vec4(.04*white),abs(d));"+
-        "if(a<.97*white)a+=noiseMix*dot(d,weight)/(1.+dot(weight,vec4(1.)));}return a;}"+
+        "float threshold=white*noiseControl.w;vec4 weight=1.-smoothstep(vec4(.006*threshold),vec4(.04*threshold),abs(d));"+
+        "if(a<.97*white)a+=noiseMix*mix(noiseControl.z,1.,smoothstep(.08,.45,a/white))*(((p.x&1)^((p.y&1)<<1)^cfa)==0 || ((p.x&1)^((p.y&1)<<1)^cfa)==3?noiseControl.y:noiseControl.x)*dot(d,weight)/(1.+dot(weight,vec4(1.)));}return a;}"+
         "vec4 cell(ivec2 p){return vec4(rawAt(p),rawAt(p+ivec2(1,0)),rawAt(p+ivec2(0,1)),rawAt(p+ivec2(1,1)));}"+
         "vec4 lineAt(ivec2 p){return vec4(rawAt(p-ivec2(1,0)),rawAt(p),rawAt(p+ivec2(1,0)),rawAt(p+ivec2(2,0)));}"+
         "vec4 leftPair(vec4 x,vec4 y){return vec4(x.y,(x.x+x.z)*.5,y.y,(y.x+y.z)*.5);}"+
@@ -325,6 +328,7 @@ final class RawEncoder implements AutoCloseable {
         return choice==1?sensorHeight:choice==0?sensorHeight/2:choice;
     }
     int denoise;
+    private float greenNoise=1,rbNoise=1,shadowNoise=1,edgeLimit=1;
     int directHeight,keyFrames,gamut,stops,sharpness,shadingTexture;
     int recover;
     private float[] shadingData;
@@ -395,6 +399,10 @@ final class RawEncoder implements AutoCloseable {
     private final float[] movement=new float[6];
     void processing(Controls controls,MotionCrop crop,GpuPreview view){
         motion=crop;displayView=view;
+        greenNoise=controls.prefs.getInt("nr.green",100)*.01f;
+        rbNoise=controls.prefs.getInt("nr.rb",100)*.01f;
+        shadowNoise=controls.prefs.getInt("nr.shadow",100)*.01f;
+        edgeLimit=controls.prefs.getInt("nr.edge",100)*.01f;
         wantFp=controls.get(103)==1;
         tableSize=controls.get(89);stabilize=controls.get(90)==1;
         strength=controls.get(91)*.01f;margin=stabilize?controls.get(92)*.01f:0;
@@ -414,10 +422,10 @@ final class RawEncoder implements AutoCloseable {
         displayView.logCrop=zoom;
         long ns=exposure==null?0:exposure;
         if(stabilize){
-            long scan=skew==null?0:Math.max(0,Math.min(100000000L,skew));
+            long scan=skew==null || skew<0 || skew>100000000L?0:skew;
             motion.sample(ts+ns/2+scan/2,smoothing,pan,movement);
             float focal=mm==null?width:mm*focalScale;
-            float roll=displayView.tilt==90?0:(float)Math.toRadians(displayView.tilt)*(horizon==2?1:horizon==1?.35f:0);
+            float roll=displayView.bubble || displayView.tilt==90?0:(float)Math.toRadians(displayView.tilt)*(horizon==2?1:horizon==1?.35f:0);
             for(int i=0;i<2;i++){
                 float x=movement[i*3],y=movement[i*3+1];
                 float u=orientation==90?x:orientation==270?-x:orientation==180?-y:y;
@@ -430,7 +438,8 @@ final class RawEncoder implements AutoCloseable {
         if(history!=0){
             int iso=gain==null?0:gain;
             boolean stable=previousFrame>0 && ts>previousFrame && ts-previousFrame<1500000000L/rate &&
-                iso==previousIso && ns==previousExposure && zoom==previousZoom && jobs.size()<2;
+                iso==previousIso && ns==previousExposure && zoom==previousZoom && jobs.size()<2
+                && (!stabilize || Math.abs(movement[3])+Math.abs(movement[4])+Math.abs(movement[5])<.15f);
             glUniform1f(loc("temporal"),stable?temporal:0);
             int old=texture;texture=history;history=old;
             glActiveTexture(GL_TEXTURE4);glBindTexture(GL_TEXTURE_2D,history);
@@ -598,6 +607,7 @@ final class RawEncoder implements AutoCloseable {
         glUniformMatrix3fv(loc("destination"),1,false,GAMUTS[rec709?1:gamut],0);
         glUniform1i(loc("shading"),2);
         glUniform1i(loc("recover"),recover);
+        glUniform4f(loc("noiseControl"),greenNoise,rbNoise,shadowNoise,edgeLimit);
         glUniform1f(loc("noiseMix"),denoise*.0085f);
         glUniform1f(loc("sharpen"),sharpness*.12f);
         glUniform1f(loc("exposureScale"),(1<<stops)*exposureGain);

@@ -120,6 +120,14 @@ pub fn encode(id: i32, x: f64) -> Option<f64> {
                 + 9.72)
                 / 17.52
         }
+        // Kodak Cineon, reference black 95 and white 685. https://www.dotcsw.com/doc/cineon1.pdf
+        22 => {
+            let black = 10_f64.powf(-590. / 300.);
+            (685. + 300. * (black + x * (1. - black)).log10()) / 1023.
+        }
+        // Khronos Data Format 1.4 section 13.14, reflectance to IRE to 10-bit legal code.
+        // https://registry.khronos.org/DataFormat/specs/1.4/dataformat.1.4.pdf
+        23 => (64. + 876. * (0.432699 * (155. * y / 219. + 0.037584).log10() + 0.646596)) / 1023.,
         _ => return None,
     })
 }
@@ -139,7 +147,7 @@ pub fn table(id: i32, bytes: &mut [u8]) -> bool {
 
 #[test]
 fn interpolation_budget() {
-    for id in 0..22 {
+    for id in 0..24 {
         for n in [4096, 16384] {
             let mut bytes = vec![0u8; 4 * n];
             assert!(table(id, &mut bytes));
@@ -152,4 +160,13 @@ fn interpolation_budget() {
             }
         }
     }
+}
+
+#[test]
+fn cineon_and_slog2_reference_codes() {
+    let code = |id, x| (encode(id, x).unwrap() * 1023.).round() as i32;
+    assert_eq!(code(22, 0.), 95);
+    assert_eq!(code(22, 1.), 685);
+    assert_eq!(code(23, 0.), 90);
+    assert_eq!(code(23, 0.18), 347);
 }

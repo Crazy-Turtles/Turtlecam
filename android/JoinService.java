@@ -59,6 +59,10 @@ public final class JoinService extends IntentService {
             info.remove("output");
             if(!queue(this).edit().putString(name,info.toString()).commit())throw new IOException("Cannot reset join journal");
         }
+        if(info.has("trim")){
+            job.putExtra("edit",info.toString());
+            return true;
+        }
         org.json.JSONArray list=info.getJSONArray("parts");
         ArrayList<Uri> parts=new ArrayList<>();
         long[] times=new long[list.length()];
@@ -69,6 +73,86 @@ public final class JoinService extends IntentService {
         job.putParcelableArrayListExtra("parts",parts).putExtra("times",times)
             .putExtra("frames",info.getLong("frames")).putExtra("log",info.getBoolean("log")).putExtra("reserve",info.getLong("reserve"));
         return true;
+    }
+    static void edit(Context c,Uri source,long start,long end,boolean mute,long floor)throws Exception{
+        if(start<0 || end<=start)throw new IOException("Invalid trim range");
+        String name="TurtleCam_"+System.currentTimeMillis()+"_edit.mp4";
+        String data=new org.json.JSONObject().put("trim",source.toString()).put("in",start)
+            .put("out",end).put("mute",mute).put("reserve",floor).toString();
+        if(!queue(c).edit().putString(name,data).commit())throw new IOException("Cannot queue export");
+        enqueue(c,name);
+    }
+    // Copy encoded samples. A decodable copy starts at the previous sync frame.
+    private void trim(String name,org.json.JSONObject edit)throws Exception{
+        ContentResolver resolver=getContentResolver();
+        MediaExtractor input=new MediaExtractor();
+        long start=edit.getLong("in"),end=edit.getLong("out");
+        reserve=edit.getLong("reserve");
+        try{
+            input.setDataSource(this,Uri.parse(edit.getString("trim")),null);
+            int picture=-1,sound=-1;
+            for(int i=0;i<input.getTrackCount();i++){
+                String type=input.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if(type.startsWith("video/"))picture=i;
+                if(type.startsWith("audio/") && !edit.getBoolean("mute"))sound=i;
+            }
+            if(picture<0)throw new IOException("No video track");
+            input.selectTrack(picture);
+            MediaFormat video=input.getTrackFormat(picture);
+            if(video.containsKey(MediaFormat.KEY_DURATION) && start>=video.getLong(MediaFormat.KEY_DURATION))
+                throw new IOException("Start outside video");
+            input.seekTo(start,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            long origin=input.getSampleTime();
+            if(origin<0 || origin>=end)throw new IOException("No decodable range");
+            if(sound>=0){
+                input.selectTrack(sound);
+                input.seekTo(origin,MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            }
+            space(0);
+            ContentValues row=new ContentValues();
+            row.put("_display_name","Joining_"+name);
+            row.put("relative_path","Movies/TurtleCam");
+            row.put("mime_type","video/mp4");
+            row.put("is_pending",1);
+            Uri dest=Objects.requireNonNull(resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,row));
+            if(!queue(this).edit().putString(name,edit.put("output",dest.toString()).toString()).commit())
+                throw new IOException("Cannot journal export");
+            int frames=0;
+            try(ParcelFileDescriptor file=resolver.openFileDescriptor(dest,"rw")){
+                MediaMuxer output=new MediaMuxer(file.getFileDescriptor(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+                try{
+                    output.setOrientationHint(video.getInteger(MediaFormat.KEY_ROTATION,0));
+                    int v=output.addTrack(video),a=sound<0?-1:output.addTrack(input.getTrackFormat(sound));
+                    output.start();
+                    MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+                    ByteBuffer data=ByteBuffer.allocateDirect(1048576);
+                    while(input.getSampleTime()>=0 && input.getSampleTime()<end){
+                        long pts=input.getSampleTime()-origin;
+                        if(pts>=0){
+                            boolean image=input.getSampleTrackIndex()==picture;
+                            int flags=input.getSampleFlags()&MediaExtractor.SAMPLE_FLAG_SYNC;
+                            if(image && frames==0 && flags==0)throw new IOException("Missing keyframe");
+                            long size=input.getSampleSize();
+                            if(size<=0 || size>67108864)throw new IOException("Invalid packet");
+                            if(data.capacity()<size)data=ByteBuffer.allocateDirect((int)size);
+                            if(frames%32==0)space(size);
+                            data.clear();
+                            if(input.readSampleData(data,0)!=size)throw new IOException("Short sample");
+                            info.set(0,(int)size,pts,flags);
+                            output.writeSampleData(image?v:a,data,info);
+                            if(image)frames++;
+                        }
+                        if(!input.advance())break;
+                    }
+                    if(frames==0)throw new IOException("No video frames");
+                    output.stop();
+                }finally{output.release();}
+                file.getFileDescriptor().sync();
+            }
+            row.clear();row.put("_display_name",name);row.put("is_pending",0);
+            if(resolver.update(dest,row,null,null)!=1)throw new IOException("Cannot publish edit");
+            queue(this).edit().remove(name).commit();
+        }finally{input.release();}
     }
     static final class Take {
         final ArrayList<Uri> parts=new ArrayList<>();
@@ -95,7 +179,7 @@ public final class JoinService extends IntentService {
     @Override public int onStartCommand(Intent intent,int flags,int id){
         getSystemService(NotificationManager.class).createNotificationChannel(
             new NotificationChannel("join","Saving video",NotificationManager.IMPORTANCE_LOW));
-        startForeground(23,notice("Joining video · keep storage available"));
+        startForeground(23,notice("Saving video · keep storage available"));
         return super.onStartCommand(intent,flags,id);
     }
     @Override protected void onHandleIntent(Intent job){
@@ -105,7 +189,10 @@ public final class JoinService extends IntentService {
         try{
             lock.acquire(3600000);
             if(!restore(job))return;
-            join(job);
+            if(job.hasExtra("edit")){
+                trim(job.getStringExtra("name"),new org.json.JSONObject(job.getStringExtra("edit")));
+                result="Edited copy saved";
+            }else join(job);
         }catch(Exception e){
             Log.w("TurtleCam","Join incomplete",e);
             result="Check saved parts · "+e.getMessage();
@@ -140,6 +227,7 @@ public final class JoinService extends IntentService {
         hashNs.addAndGet(System.nanoTime()-t);
     }
     private void join(Intent job)throws Exception{
+        long started=System.nanoTime();
         readNs=writeNs=syncNs=0;hashNs.set(0);
         ArrayList<Uri> parts=job.getParcelableArrayListExtra("parts",Uri.class);
         long[] times=job.getLongArrayExtra("times");
@@ -177,6 +265,7 @@ public final class JoinService extends IntentService {
                 }finally{mux.release();}
                 long syncStart=System.nanoTime();fd.getFileDescriptor().sync();syncNs=System.nanoTime()-syncStart;
             }
+            long verifyStart=System.nanoTime();
             Track[] original=tracks;
             copy(out,null,true,0);
             for(int i=0;i<tracks.length;i++){
@@ -189,9 +278,13 @@ public final class JoinService extends IntentService {
                 Log.i("TurtleCam","Verified join track="+i+" samples="+a.count+" lastUs="+a.last);
             }
             row.clear();
+            long publishStart=System.nanoTime();
             row.put("_display_name",job.getStringExtra("name"));
             row.put("is_pending",0);
             if(cr.update(out,row,null,null)!=1)throw new IOException("Cannot publish");
+            long now=System.nanoTime();
+            Log.i("TurtleCam","Join inputBytes="+length+" verifyMs="+(publishStart-verifyStart)/1000000+
+                " publishMs="+(now-publishStart)/1000000+" totalMs="+(now-started)/1000000);
             published=true;
             if(!jobs.edit().remove(name).commit())throw new IOException("Joined, parts retained");
             for(Uri part:parts)if(cr.delete(part,null,null)!=1)throw new IOException("Extra part retained");

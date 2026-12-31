@@ -370,6 +370,37 @@ impl Deck {
                     content = content.child(row(*k, s, cx));
                 }
             }
+            if p==Panel::Color {
+                content=if s.v[72]==5 && s.v[76]>0 {
+                    content.child(action(533,"Spatial NR channels",6320,s,cx))
+                } else {
+                    content.child(hint("Spatial NR channels · enable Direct Log noise reduction"))
+                };
+            }
+            if matches!(p,Panel::Iso | Panel::Shutter) {
+                content=content.child(action(532,"Priority metering",6319,s,cx))
+                    .child(action(534,"180° now + Auto ISO",6321,s,cx));
+            }
+            if matches!(p,Panel::Lens | Panel::Focus) {
+                let focus=p==Panel::Focus;
+                let start=if focus {6310} else {6314};
+                let available=if focus {s.options[23].len()>1} else {matches!(s.v[72],0|3|5) && (s.v[72]==5 || s.options[22].len()>1)};
+                if available {
+                    for (i,label) in ["Save A","Recall A","Save B","Recall B"].iter().enumerate(){
+                        content=content.child(button(520+i,*label,cx,move |d|d.send(start+i as i32)));
+                    }
+                } else {
+                    content=content.child(hint("A/B marks unavailable for this lens or mode"));
+                }
+                if !focus {
+                    if s.v[72]==5 && s.pixel_limit>0 {
+                        content=content.child(hint(format!("1:1 at {:.2}×{}",s.pixel_limit as f32/1000.,
+                            if s.zoom.0>s.pixel_limit {" · upscaled"} else {""})));
+                    }
+                    content=content.child(action(530,"Calibrate gyro · hold still 3.5 s",6309,s,cx))
+                        .child(action(531,"Reset gyro calibration",6318,s,cx));
+                }
+            }
             match p {
                 Panel::Focus if matches!(s.status & 255, 3 | 8) && s.v[23] < 0 && !s.options[69].is_empty() => {
                     content = content.child(button(409, if s.focus == 3 { "Unlock focus" } else { "Lock focus" }, cx, |d| d.send(10)));
@@ -392,7 +423,7 @@ impl Deck {
                         .child(action(404, "Clip library", 6301, s, cx))
                         .child(action(405, "Presets", 6302, s, cx))
                         .child(action(407, "Capture profile", 6303, s, cx))
-                        .child(action(408, "Retry interrupted joins", 6304, s, cx))
+                        .child(action(408, "Retry joins and exports", 6304, s, cx))
                         .child(action(406, "Run 10 s preflight", 6201, s, cx))
                         .child(action(410, if s.mute_drop_warning { "Enable frame drop warnings" } else { "Don't warn about frame drops again" }, 6305, s, cx));
                 }

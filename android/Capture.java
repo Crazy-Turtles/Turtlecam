@@ -219,7 +219,7 @@ public final class Capture extends NativeActivity {
     };
     public void setZoom(float ratio,boolean commit){
         if(!Float.isFinite(ratio))return;
-        queue.post(()->setZoomTarget(ratio,commit));
+        queue.post(()->{zoomMove++;setZoomTarget(ratio,commit);});
     }
     private void setZoomTarget(float ratio,boolean commit){
         if(focusReady() && controls.mode()==Profile.LOG){
@@ -490,7 +490,7 @@ public final class Capture extends NativeActivity {
         boolean video=videoCounters;
         if(video && warning.isEmpty() && videoDrops>0)warning="Video · "+videoDrops+" estimated drops";
         if(warning.isEmpty() && (status&255)==8)warning=bayerGraph+" "+heatLabel;
-        return status+";"+iso+";"+shutterUs+";"+manualIso+";"+manualUs+";"+lowIso+";"+highIso+";"+lowUs+";"+highUs+";"+(video?videoFrames:rawSize==null?-1:rawCount)+";"+burstLength+";"+rawResult+";"+freeMinutes+";"+level+";"+warning+";"+(video?videoSeconds:rawSeconds)+";"+remainingSeconds+";"+(video?videoDrops:rawDropped)+";"+focusState+";"+measuredRate+";-4,"+measuredFps+","+preview.clipPermille+","+(preview.sensorClip()?1:0)+","+(heldIso>0 || fallbackLock?1:0)+";-6,"+(controls.convert25?1:0)+";-5,"+uiCheck+";-10,"+(controls.prefs.getBoolean("muteDropWarning",false)?1:0)+";-16,"+preview.sourceStatus(controls.mode()==Profile.LOG)+";-15,"+(showLevel?1:0)+","+preview.tilt+";-17,"+(preview.graded?2:preview.gradeOutput && preview.displayLut!=null?1:0)+";-14,"+(preview.clean?1:0)+";-13,"+clipThumbnail+";-12,"+(hasRecommended?1:0)+";-11,"+Math.max(0,(recordDeadline-SystemClock.elapsedRealtime()+999)/1000)+";-7,"+physicalAngle+","+((physicalAngle-angleAtRecord+360)%360)+";-9,"+batteryPercent+","+Math.round(heatForecast*100)+","+(Float.isFinite(heatForecast)?1:0)+";"+menu;
+        return status+";"+iso+";"+shutterUs+";"+manualIso+";"+manualUs+";"+lowIso+";"+highIso+";"+lowUs+";"+highUs+";"+(video?videoFrames:rawSize==null?-1:rawCount)+";"+burstLength+";"+rawResult+";"+freeMinutes+";"+level+";"+warning+";"+(video?videoSeconds:rawSeconds)+";"+remainingSeconds+";"+(video?videoDrops:rawDropped)+";"+focusState+";"+measuredRate+";-4,"+measuredFps+","+preview.clipPermille+","+(preview.sensorClip()?1:0)+","+(heldIso>0 || fallbackLock?1:0)+";-6,"+(controls.convert25?1:0)+";-5,"+uiCheck+";-10,"+(controls.prefs.getBoolean("muteDropWarning",false)?1:0)+";-16,"+preview.sourceStatus(controls.mode()==Profile.LOG)+";-15,"+(showLevel?1:0)+","+preview.tilt+";-17,"+(preview.graded?2:preview.gradeOutput && (preview.look==2?preview.custom:preview.displayLut)!=null?1:0)+";-14,"+(preview.clean?1:0)+";-13,"+clipThumbnail+";-12,"+(hasRecommended?1:0)+";-11,"+Math.max(0,(recordDeadline-SystemClock.elapsedRealtime()+999)/1000)+";-7,"+physicalAngle+","+((physicalAngle-angleAtRecord+360)%360)+";-9,"+batteryPercent+","+Math.round(heatForecast*100)+","+(Float.isFinite(heatForecast)?1:0)+";"+menu;
     }
     private String lensLabels="";
     private volatile int measuredFps;
@@ -519,9 +519,22 @@ public final class Capture extends NativeActivity {
         b.append("-3,").append(preview.custom!=null?1:0).append(';');
         Range<Float> zoom=characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
         boolean log=controls.mode()==Profile.LOG;
+        boolean horizon=log && controls.get(90)==1 && controls.get(100)>0;
+        if(horizon!=correctHorizon){
+            correctHorizon=horizon;
+            runOnUiThread(this::updateLevelSensor);
+        }
         cropMotion.enable(log && controls.get(90)==1);
         preview.logCrop=log?cropMotion.zoom*(controls.get(90)==1?1f/(1-controls.get(92)*.01f):1):1;
-        if(log)b.append("-8,").append(Math.round(1000*logTarget)).append(",1000,4000;");
+        if(log){
+            b.append("-8,").append(Math.round(1000*logTarget)).append(",1000,4000;");
+            if(rawSize!=null){
+                double limit=Math.min((double)rawSize.getWidth()/RawEncoder.outputWidth(controls.get(71),rawSize.getWidth()),
+                    (double)rawSize.getHeight()/RawEncoder.outputHeight(controls.get(71),rawSize.getHeight()));
+                if(controls.get(90)==1)limit*=1-controls.get(92)*.01;
+                b.append("-18,").append(Math.round(limit*1000)).append(';');
+            }
+        }
         else if(zoom!=null)b.append("-8,").append(Math.round(1000*zoomTarget)).append(',')
             .append(Math.round(1000*zoom.getLower())).append(',').append(Math.round(1000*zoom.getUpper())).append(';');
         menu=b.append(lensLabels).toString();
@@ -537,7 +550,7 @@ public final class Capture extends NativeActivity {
         preview.tint=controls.get(41);
         preview.look=controls.get(43);
         preview.gradeOutput=controls.mode()==Profile.LOG && controls.get(56)==0 &&
-            ((preview.look==6 && controls.get(73)==0) || (preview.look==7 && controls.get(73)==1) || (preview.look==8 && controls.get(73)==5));
+            ((preview.look==2 && preview.custom!=null) || (preview.look==6 && controls.get(73)==0) || (preview.look==7 && controls.get(73)==1) || (preview.look==8 && controls.get(73)==5));
         if(preview.look>=6)try{
             int key=preview.look*100+controls.get(46);
             if(displayKey!=key){preview.displayLut=Lut.display(preview.look,preview.look==7?0:controls.get(46));displayKey=key;}
@@ -616,7 +629,7 @@ public final class Capture extends NativeActivity {
             inputs[i].setText(controls.prefs.getString(key+i,i==0?"1":"0"));
             form.addView(inputs[i]);
         }
-        new android.app.AlertDialog.Builder(this).setTitle("Develop RAW · half size").setView(form)
+        new android.app.AlertDialog.Builder(this).setTitle("Develop RAW · full file resolution").setView(form)
             .setNegativeButton("Cancel",null).setPositiveButton("Preview",(dialog,which)->{
                 String[] values=Arrays.stream(inputs).map(field->field.getText().toString()).toArray(String[]::new);
                 if(!exportBusy.compareAndSet(false,true)){warning="Another export is active";return;}
@@ -662,6 +675,45 @@ public final class Capture extends NativeActivity {
             warning="PNG failed · "+e.getMessage();
         }
     }
+    private void editClip(Uri uri){
+        LinearLayout form=new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        EditText start=new EditText(this),end=new EditText(this);
+        start.setHint("Start in seconds · default 0");
+        end.setHint("End in seconds · default entire clip");
+        CheckBox mute=new CheckBox(this);mute.setText("Remove audio");
+        form.addView(start);form.addView(end);form.addView(mute);
+        new android.app.AlertDialog.Builder(this).setTitle("Export copy")
+            .setMessage("Video starts at the preceding keyframe. Still uses the nearest frame to Start.")
+            .setView(form).setNegativeButton("Cancel",null)
+            .setPositiveButton("Queue copy",(d,w)->{
+                try{
+                    long a=editTime(start,0),b=editTime(end,Long.MAX_VALUE);
+                    JoinService.edit(this,uri,a,b,mute.isChecked(),reserve());
+                    warning="Export queued";
+                }catch(Exception e){warning="Export failed · "+e.getMessage();}
+            }).setNeutralButton("Save still",(d,w)->{
+                long us;
+                try{us=editTime(start,0);}catch(Exception e){warning="Invalid start";return;}
+                if(!exportBusy.compareAndSet(false,true)){warning="Export busy";return;}
+                new Thread(()->{
+                    try(android.media.MediaMetadataRetriever video=new android.media.MediaMetadataRetriever()){
+                        video.setDataSource(this,uri);
+                        android.graphics.Bitmap image=video.getFrameAtTime(us,android.media.MediaMetadataRetriever.OPTION_CLOSEST);
+                        if(image==null)throw new IOException("Frame unavailable");
+                        saveStill(image);
+                    }catch(Exception | OutOfMemoryError e){warning="Still failed · "+e.getMessage();}
+                    finally{exportBusy.set(false);}
+                },"Extract still").start();
+            }).show();
+    }
+    private long editTime(EditText text,long fallback){
+        String raw=text.getText().toString().trim();
+        if(raw.isEmpty())return fallback;
+        double seconds=Double.parseDouble(raw);
+        if(!(seconds>=0 && seconds<1e7))throw new IllegalArgumentException("Invalid time");
+        return Math.round(seconds*1000000);
+    }
     private void showTakes(){
         List<String> names=new ArrayList<>();
         List<Uri> uris=new ArrayList<>();
@@ -681,8 +733,17 @@ public final class Capture extends NativeActivity {
                 }
             }catch(RuntimeException error){Log.w("TurtleCam","Library query",error);}
         }
+        List<Integer> visible=new ArrayList<>();
+        List<String> titles=new ArrayList<>();
+        for(int j=0;j<names.size();j++){
+            String file=names.get(j);
+            String base=file.replaceFirst("(_motion)?[.](csv|wav|gcsv|json)$","");
+            if(!base.equals(file) && names.contains(base+".traw"))continue;
+            visible.add(j);titles.add(entries.get(j));
+        }
         runOnUiThread(()->new android.app.AlertDialog.Builder(this).setTitle(entries.isEmpty()?"No takes":"Takes and sidecars")
-            .setItems(entries.toArray(new String[0]),(dialog,i)->{
+            .setItems(titles.toArray(new String[0]),(dialog,choice)->{
+                int i=visible.get(choice);
                 String name=names.get(i);
                 Uri uri=uris.get(i);
                 android.app.AlertDialog.Builder details=new android.app.AlertDialog.Builder(this).setTitle(name);
@@ -690,7 +751,7 @@ public final class Capture extends NativeActivity {
                 StringBuilder related=new StringBuilder();
                 for(String file:names)if(file.startsWith("TurtleCam_"+stem+".") || file.startsWith("TurtleCam_"+stem+"_"))related.append(file).append("\n");
                 details.setMessage(related.toString()).setNegativeButton("Close",null);
-                if(name.endsWith(".mp4"))details.setPositiveButton("Play",(d,w)->{
+                if(name.endsWith(".mp4"))details.setNegativeButton("Edit copy",(d,w)->editClip(uri)).setPositiveButton("Play",(d,w)->{
                     android.widget.VideoView player=new android.widget.VideoView(this);
                     player.setVideoURI(uri);
                     player.setMediaController(new android.widget.MediaController(this));
@@ -723,7 +784,7 @@ public final class Capture extends NativeActivity {
     private static final int[] RECOMMENDED_KEYS={10,11,12,13,14,25,26,39,43,44,45,46,49,54,55,56,57,58,59,60,61,66,70,71,73,76,86,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103};
     private volatile boolean hasRecommended;
     private String recommendationKey(){
-        return "recommended4.019."+physicalLens+"."+android.os.Build.FINGERPRINT+"."+characteristics.get(CameraCharacteristics.LENS_FACING)
+        return "recommended5.020."+physicalLens+"."+android.os.Build.FINGERPRINT+"."+characteristics.get(CameraCharacteristics.LENS_FACING)
                 +"."+cameraIndex+"."+controls.mode()+".";
     }
     private void saveRecommended(){
@@ -735,6 +796,44 @@ public final class Capture extends NativeActivity {
         writer.putBoolean(key+"passed",true).apply();
         hasRecommended=true;
     }
+    private int zoomMove;
+    private void mark(int index){
+        boolean focus=index<14;
+        boolean save=index%2==0;
+        String name=((index/2)%2==1?"A":"B");
+        String prefix="marks."+cameraIndex+"."+physicalLens+"."+controls.mode()+"."+(focus?"focus":"zoom")+name;
+        if(!focusReady()){warning="Camera busy";return;}
+        if(!focus && controls.mode()!=Profile.LOG && controls.mode()!=Profile.VIDEO && controls.mode()!=Profile.INTERVAL){
+            warning="Zoom marks require Video, Direct Log or Time-lapse";return;
+        }
+        float current=focus?(controls.get(23)>=0?controls.get(23):meteredDistance==null?-1:meteredDistance*10)
+            :controls.mode()==Profile.LOG?cropMotion.zoom:zoomRatio;
+        if(save){
+            if(current<0 || !Float.isFinite(current)){warning="Lens position unavailable";return;}
+            controls.prefs.edit().putFloat(prefix,current).apply();
+            warning="Saved "+(focus?"focus ":"zoom ")+name;return;
+        }
+        float target=controls.prefs.getFloat(prefix,-1);
+        if(target<0){warning="Save mark "+name+" first";return;}
+        if(focus){
+            List<Integer> choices=controls.choices.get(23);
+            if(choices==null || choices.size()<2){warning="Manual focus unavailable";return;}
+            int near=Collections.min(choices,Comparator.comparingDouble(v->v<0?Double.MAX_VALUE:Math.abs(v-target)));
+            option(23,choices.indexOf(near));return;
+        }
+        int id=++zoomMove;
+        long started=SystemClock.uptimeMillis();
+        int duration=Math.max(250,controls.get(87));
+        CameraCaptureSession owner=session;
+        queue.post(new Runnable(){
+            public void run(){
+                if(zoomMove!=id || owner!=session || !focusReady())return;
+                float f=Math.min(1f,(SystemClock.uptimeMillis()-started)/(float)duration);
+                setZoomTarget((float)(current*Math.pow(target/current,f*f*(3-2*f))),f>=1);
+                if(f<1)queue.postDelayed(this,Math.max(16,1000/controls.get(11)));
+            }
+        });
+    }
     private void option(int key,int index){
         if(key==42 && controls.mode()!=Profile.RAW)return;
         if(recordDeadline!=0){
@@ -742,6 +841,29 @@ public final class Capture extends NativeActivity {
             queue.removeCallbacks(countdownStart);
         }
         int phase=status&255;
+        if(key==63 && index==21 && (phase==1 || phase==5)){
+            if(lowUs<=0 || lowIso<=0){warning="Manual sensor unavailable";return;}
+            int half=Math.max(lowUs,Math.min(highUs,frameUs()/2));
+            exchange(100001);exchange(200000+half);
+            return;
+        }
+        if(key==63 && index==20 && (phase==1 || phase==5) && controls.mode()==Profile.LOG){
+            runOnUiThread(this::noiseControls);return;
+        }
+        if(key==63 && index==19 && (phase==1 || phase==5)){
+            runOnUiThread(()->new android.app.AlertDialog.Builder(this).setTitle("ISO / shutter priority metering")
+                .setSingleChoiceItems(new String[]{"Average","Center weighted","Center spot"},preview.meterMode,(d,i)->{
+                    preview.meterMode=i;controls.prefs.edit().putInt("meterMode",i).apply();d.dismiss();
+                }).setNegativeButton("Close",null).show());
+            return;
+        }
+        if(key==63 && index>=10 && index<=17){mark(index);return;}
+        if(key==63 && (index==9 || index==18) && (phase==1 || phase==5)){
+            if(index==18){cropMotion.resetCalibration();warning="Gyro calibration cleared";return;}
+            warning="Keep phone still for 3.5 seconds";
+            cropMotion.calibrate(()->(status&255)==1 || (status&255)==5,message->warning=message);
+            return;
+        }
         if(phase==8 || phase==3){
             boolean monitor=key==16 || key==17 || key==18 || key==19 || key==28 || key==29 || key==30 || key==33 || key==41 || key==74;
             boolean live=key==21 || key==23 || key==24 || key==27 || key==64 || key==65 || (key==22 && (phase==3 || controls.mode()==Profile.LOG));
@@ -875,6 +997,7 @@ public final class Capture extends NativeActivity {
             else if(key==13 && controls.mode()==Profile.LOG)controls.prefs.edit().putInt("logMbps",v).apply();
             else {
                 android.content.SharedPreferences.Editor edit=controls.prefs.edit().putInt("c"+key,v);
+                if(key==99)edit.putInt("breathing."+cameraIndex+"."+physicalLens,v);
                 if(key==11)edit.putInt("fps."+controls.mode(),v);
                 if(key==44 && v==0)edit.putInt("c61",0).putInt("c50",0).putInt("c45",controls.get(45));
                 if(key==43)edit.putInt("c56",controls.get(56));
@@ -915,6 +1038,34 @@ public final class Capture extends NativeActivity {
     private float[] lensMatrix(){
         String saved=controls.prefs.getString(colorKey(),"");
         return saved.isEmpty()?null:parseMatrix(saved);
+    }
+    private void noiseControls(){
+        String[] keys={"nr.green","nr.rb","nr.shadow","nr.edge"};
+        String[] names={"Green sites","Red and blue sites","Shadows","Edge threshold"};
+        LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
+        SeekBar[] sliders=new SeekBar[4];
+        for(int i=0;i<4;i++){
+            int slot=i;
+            TextView title=new TextView(this);box.addView(title);
+            SeekBar bar=new SeekBar(this);sliders[i]=bar;
+            bar.setMax(100);bar.setMin(i==3?10:0);
+            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onStartTrackingTouch(SeekBar v){}
+                public void onStopTrackingTouch(SeekBar v){}
+                public void onProgressChanged(SeekBar v,int value,boolean user){title.setText(names[slot]+" · "+value+"%");}
+            });
+            bar.setProgress(controls.prefs.getInt(keys[i],100));
+            title.setText(names[i]+" · "+bar.getProgress()+"%");
+            box.addView(bar);
+        }
+        ScrollView scroll=new ScrollView(this);scroll.addView(box);
+        new android.app.AlertDialog.Builder(this).setView(scroll).setTitle("Spatial noise reduction")
+            .setMessage("Percent of selected noise reduction. Lower edge thresholds protect detail.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Apply",(d,w)->{
+                android.content.SharedPreferences.Editor edit=controls.prefs.edit();
+                for(int i=0;i<4;i++)edit.putInt(keys[i],sliders[i].getProgress());
+                edit.apply();queue.post(()->{if(idleReader!=null)closeIdleRenderer();});
+            }).show();
     }
     private void matrixEditor(){
         String key=colorKey();
@@ -1201,9 +1352,10 @@ public final class Capture extends NativeActivity {
     private int peakQueue;
     private final CaptureTrace trace=new CaptureTrace();
     private String routeKey(){
-        StringBuilder key=new StringBuilder("v4.019.").append(android.os.Build.FINGERPRINT).append('.').append(device.getId()).append('.').append(physicalLens).append('.').append(controls.mode()).append('.').append(controls.get(73));
+        StringBuilder key=new StringBuilder("v5.020.").append(android.os.Build.FINGERPRINT).append('.').append(device.getId()).append('.').append(physicalLens).append('.').append(controls.mode()).append('.').append(controls.get(73));
         for(int k:new int[]{10,11,12,13,14,25,26,39,43,44,45,46,49,50,53,54,55,56,57,58,59,60,61,66,70,71,76,86,15,48,51,52,64,65,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103})
             key.append('.').append(controls.get(k));
+        for(String param:new String[]{"nr.green","nr.rb","nr.shadow","nr.edge"})key.append('.').append(controls.prefs.getInt(param,100));
         return key.toString();
     }
     private String benchKey(){return "bench."+routeKey()+"."+encoderMode+"."+takeFps+"."+controls.get(45)+"."+controls.get(13)+"."+controls.get(49)+"."+controls.get(61)+"."+controls.get(71)+"."+controls.get(14);}
@@ -1385,7 +1537,7 @@ public final class Capture extends NativeActivity {
     private static final long VIDEO_SEGMENT_BYTES=2L*1024*1024*1024;
     private Size size,viewSize;
     private int rotation;
-    private volatile boolean showLevel;
+    private volatile boolean showLevel,correctHorizon;
     private boolean gravityActive;
     private final android.hardware.SensorEventListener levelSensor=new android.hardware.SensorEventListener(){
         public void onAccuracyChanged(android.hardware.Sensor sensor,int accuracy){}
@@ -1412,7 +1564,7 @@ public final class Capture extends NativeActivity {
         android.hardware.SensorManager sensors=getSystemService(android.hardware.SensorManager.class);
         sensors.unregisterListener(levelSensor);
         gravityActive=false;
-        if(!foreground || !showLevel)return;
+        if(!foreground || !(showLevel || correctHorizon))return;
         android.hardware.Sensor sensor=sensors.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY);
         if(sensor==null)sensor=sensors.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER);
         gravityActive=sensor!=null && sensors.registerListener(levelSensor,sensor,50000);
@@ -1707,7 +1859,7 @@ public final class Capture extends NativeActivity {
                 preview.requestRender();
             });break;
             case 14:queue.post(()->{
-                if(preview.clean && preview.gradeOutput && preview.displayLut!=null && !preview.graded){
+                if(preview.clean && preview.gradeOutput && (preview.look==2?preview.custom:preview.displayLut)!=null && !preview.graded){
                     preview.graded=true;
                     preview.requestRender();
                     return;
@@ -2049,6 +2201,8 @@ public final class Capture extends NativeActivity {
             controls.init(info,size,map.getOutputSizes(android.media.MediaCodec.class),granted(Manifest.permission.RECORD_AUDIO));
             controls.values.put(29,0);
             zoomRatio=zoomTarget=1;
+            preview.meterMode=controls.prefs.getInt("meterMode",0);
+            cropMotion.load(controls.prefs);
             logTarget=cropMotion.zoom=Math.max(1,Math.min(4,controls.prefs.getFloat("logZoom."+cameraIndex,1)));
             if(controls.choices.containsKey(22)){
                 List<Integer> ratios=new ArrayList<>();
@@ -2095,6 +2249,8 @@ public final class Capture extends NativeActivity {
             controls.add(90,gyroAvailable?new int[]{0,1}:new int[]{0});
             Float nearest=info.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
             controls.add(99,nearest!=null && nearest>0?new int[]{0,1,2,3,4,5,6,8,10}:new int[]{0});
+            int breathing=controls.prefs.getInt("breathing."+cameraIndex+"."+physicalLens,0);
+            if(controls.choices.get(99).contains(breathing))controls.values.put(99,breathing);
             controls.add(77,1,0,2,3);
             for(int key=78;key<=80;key++)controls.add(key,2,0,1,3);
             for(int key=81;key<=82;key++)controls.add(key,3,0,1,2);

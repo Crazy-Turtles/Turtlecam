@@ -45,12 +45,12 @@ public final class ProfileTest {
             require(Profile.output(Profile.LOG,0,i)==i+2);
             require(Profile.suggested(i)==new int[]{6,1,8,1}[i-9]);
         }
-        require(Profile.CURVE.length==22 && Profile.GAMUT.length==14);
+        require(Profile.CURVE.length==24 && Profile.GAMUT.length==14);
         require(Profile.suffix(0,9).equals("_SLog3_SGamut3.mp4"));
         require(Profile.suffix(0,2).equals("_SLog3_SGamut3Cine.mp4"));
         require(Profile.suffix(5,Profile.suggested(5)).equals("_LogC3_AWG3.mp4"));
         for(int i=13;i<Profile.CURVE.length;i++){
-            require(Profile.suggested(i)==new int[]{10,11,0,0,12,12,13,7,4}[i-13]);
+            require(Profile.suggested(i)==new int[]{10,11,0,0,12,12,13,7,4,1,9}[i-13]);
             require(Profile.output(Profile.LOG,0,i)==i+2);
         }
         long prior=-1;

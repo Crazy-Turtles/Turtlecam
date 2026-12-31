@@ -116,13 +116,15 @@ public final class Updater extends ContentProvider {
         }
     }
     static boolean newer(String candidate,String current){
+        boolean preview=current.contains("-preview.");
+        if(preview)current=current.substring(0,current.indexOf("-preview."));
         String[] a=candidate.split("[.]"),b=current.split("[.]");
         if(a.length!=3 || b.length!=3)return false;
         for(int i=0;i<3;i++){
             int cmp=Integer.compare(Integer.parseInt(a[i]),Integer.parseInt(b[i]));
             if(cmp!=0)return cmp>0;
         }
-        return false;
+        return preview;
     }
     private static boolean matches(File apk,String expected)throws Exception{
         MessageDigest hash=MessageDigest.getInstance("SHA-256");

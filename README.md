@@ -1,4 +1,6 @@
-# TurtleCam 0.1.9
+# TurtleCam
+
+**Stable 0.1.9** · [0.2 preview and limitations](V020.md) · [Preview download](https://github.com/Crazy-Turtles/Turtlecam/releases/tag/v0.2.0-preview.1)
 
 [Remaining work by release](REMAINING_WORK.md) · [Detailed implementation and acceptance tests](MASTER_ROADMAP.md)
 

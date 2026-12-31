@@ -70,7 +70,53 @@ def gain_opcodes(row, width, height):
     return result
 
 
-def write_dng(path,width,height,pixels,row,model="TurtleCam Android",illuminant_override=None):
+def dcp_matrices(path):
+    """Read a single RGB matrix profile, leaving optional looks and curves out."""
+    if path.stat().st_size>32*1024*1024:
+        raise ValueError("DCP exceeds 32 MiB")
+    data=path.read_bytes()
+    if len(data)<10 or data[:2] not in (b"II",b"MM"):
+        raise ValueError("Invalid DCP header")
+    order="<" if data[:2]==b"II" else ">"
+    def field(fmt,offset):
+        if offset<0 or offset+struct.calcsize(order+fmt)>len(data):
+            raise ValueError("Truncated DCP")
+        return struct.unpack_from(order+fmt,data,offset)
+    magic,start=field("HI",2)
+    if magic not in (0x4352,42) or start<8:
+        raise ValueError("Expected a TIFF camera profile")
+    count,=field("H",start)
+    tags={}
+    for index in range(count):
+        entry=start+2+12*index
+        tag,kind,n,offset=field("HHII",entry)
+        if tag in tags:
+            raise ValueError("Duplicate calibration tag")
+        if tag in (50778,50779):
+            if kind!=3 or n!=1:
+                raise ValueError("Invalid DCP illuminant")
+            tags[tag]=(3,field("H",entry+8))
+        elif tag in (50721,50722,50964,50965):
+            if kind!=10 or n!=9:
+                raise ValueError("Expected RGB 3 by 3 DCP matrix")
+            values=[]
+            for k in range(9):
+                a,b=field("ii",offset+8*k)
+                if b<=0 or abs(a)>64*b:
+                    raise ValueError("Invalid DCP coefficient")
+                values.append(Fraction(a,b))
+            a,b,c,d,e,f,g,h,i=values
+            if abs(a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g))<Fraction(1,1000000):
+                raise ValueError("Singular DCP matrix")
+            tags[tag]=(10,values)
+    if not {50721,50778}<=tags.keys():
+        raise ValueError("Missing primary DCP matrix or illuminant")
+    if (50722 in tags)!=(50779 in tags) or (50965 in tags and 50722 not in tags):
+        raise ValueError("Incomplete secondary illuminant")
+    return tags
+
+
+def write_dng(path,width,height,pixels,row,model="TurtleCam Android",illuminant_override=None,profile=None):
     if len(pixels)!=width*height*2:raise ValueError("Invalid Bayer data size")
     cfa=CFA[int(row["cfa"])]
     white=int(row["white_level"])
@@ -115,6 +161,11 @@ def write_dng(path,width,height,pixels,row,model="TurtleCam Android",illuminant_
         for field,tag in (("calibration2",50724),("forward2",50965)):
             item=matrix(row.get(field))
             if item:tags[tag]=(10,item)
+    if profile:
+        # Never mix a supplied camera profile with the phone's other illuminant.
+        for tag in (50721,50722,50723,50724,50778,50779,50964,50965):
+            tags.pop(tag,None)
+        tags.update(profile)
     # DefaultCropOrigin is relative to the stored pixels, not the pre-crop mosaic.
     if row.get("shading_be"):
         tags[51009]=(7,gain_opcodes(row,width,height))
@@ -147,7 +198,9 @@ def main():
     parser.add_argument("--limit",type=int)
     parser.add_argument("--illuminant",type=int,help="Reference illuminant for older reports, only when independently known")
     parser.add_argument("--model",default="TurtleCam Android")
+    parser.add_argument("--dcp",type=Path,help="Override color matrices with a matching RGB DCP (matrix tags only)")
     args=parser.parse_args()
+    profile=dcp_matrices(args.dcp) if args.dcp else None
     if args.limit is not None and args.limit<1:parser.error("--limit must be positive")
     with args.input.open("rb") as file:
         magic,width,height,first=struct.unpack("<4sIIQ",file.read(20))
@@ -175,7 +228,7 @@ def main():
                     if int(row["sensor_timestamp_ns"])!=timestamp:raise ValueError("Shot report timestamp does not match Bayer frame")
                     path=args.output/f"frame_{count+1:06}.dng"
                     row["stored_bits"]="16" if magic==b"TR01" else "10"
-                    write_dng(path,width,height,pixels,row,args.model,args.illuminant)
+                    write_dng(path,width,height,pixels,row,args.model,args.illuminant,profile)
                     count+=1
                 if process.wait()!=0:raise RuntimeError("RAW reader failed")
             except Exception:

@@ -57,8 +57,8 @@ final class Profile {
     static final String[] GAMUT={"BT2020","BT709","SGamut3Cine","AWG3","AP1","DWG","AWG4","P3D65","AdobeRGB",
         "SGamut3","VGamut","REDWideGamutRGB","CinemaGamut","BMDWideGamut"};
     static final String[] CURVE={"SLog3","HLG","PQ1000","Rec709","Linear","LogC3","AppleLog","ACEScct","DI","LogC4","sRGB","Gamma22","Gamma24",
-        "VLog","Log3G10","FLog","FLog2","CanonLog2","CanonLog3","FilmGen5","Gamma26","ACEScc"};
-    static final int[] DEFAULT_SPACE={2,0,0,1,0,3,0,4,5,6,1,8,1,10,11,0,0,12,12,13,7,4};
+        "VLog","Log3G10","FLog","FLog2","CanonLog2","CanonLog3","FilmGen5","Gamma26","ACEScc","Cineon","SLog2"};
+    static final int[] DEFAULT_SPACE={2,0,0,1,0,3,0,4,5,6,1,8,1,10,11,0,0,12,12,13,7,4,1,9};
     static String suffix(int transfer,int space){
         return "_"+CURVE[transfer]+"_"+GAMUT[space]+".mp4";
     }
